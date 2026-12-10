@@ -1,0 +1,1115 @@
+From ca6fbdac178ea6a5950e6a28cf13fa1314ff19a8 Mon Sep 17 00:00:00 2001
+From: Vicy-DE <maier_victor@web.de>
+Date: Thu, 10 Dec 2026 23:21:13 +0100
+Subject: [PATCH] mtd: rawnand: add read-retry for the SK Hynix H27UCG8T2ATR-BC
+
+The H27UCG8T2ATR-BC (ID ad de 94 da 74 c4, 8 GiB MLC, used on the
+Cubietruck) keeps eight sets of read thresholds in an OTP page. Neither
+U-Boot nor Linux used them, so a page with more bit errors than BCH 40
+bit/1 KiB can correct was lost, although shifted thresholds would still
+read it.
+
+- hynix_rr.c, hynix_rr.h: the command sequences as data, the OTP table
+  parser and validator (header 08 08, inverse copies, at least two
+  agreeing copies). Shared verbatim with the Linux module ctnand_rr.
+- nand_hynix_rr.c: from hynix_nand_init(), for this chip ID and model
+  with NAND_NEED_SCRAMBLING only: read and validate the table, write
+  level 0, install setup_read_retry with 8 levels. On any failure the
+  NAND works as before, without read-retry.
+- nand_base.c: nand_do_read_ops() also returns to mode 0 when the loop
+  ends on an error, so the chip never stays at a retry level.
+- sunxi_nand.c: an address-only flush in sunxi_nfc_cmd_ctrl() sent a
+  stale CMD2 (post-decrement of a zero count). The OTP entry needs one.
+- board/sunxi: board_quiesce_devices() writes level 0 before the kernel
+  starts.
+
+Commands sent: FFh, 36h, 16h, 17h, 04h, 19h, 00h, 30h, 38h; no program
+or erase command.
+---
+ board/sunxi/board.c                  |   8 +
+ drivers/mtd/nand/raw/Kconfig         |  17 +
+ drivers/mtd/nand/raw/Makefile        |   1 +
+ drivers/mtd/nand/raw/hynix_rr.c      | 496 +++++++++++++++++++++++++++
+ drivers/mtd/nand/raw/hynix_rr.h      | 227 ++++++++++++
+ drivers/mtd/nand/raw/nand_base.c     |   8 +
+ drivers/mtd/nand/raw/nand_hynix.c    |   3 +
+ drivers/mtd/nand/raw/nand_hynix_rr.c | 191 +++++++++++
+ drivers/mtd/nand/raw/sunxi_nand.c    |   8 +-
+ include/linux/mtd/rawnand.h          |   2 +
+ include/nand.h                       |   7 +
+ 11 files changed, 966 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/mtd/nand/raw/hynix_rr.c
+ create mode 100644 drivers/mtd/nand/raw/hynix_rr.h
+ create mode 100644 drivers/mtd/nand/raw/nand_hynix_rr.c
+
+diff --git a/board/sunxi/board.c b/board/sunxi/board.c
+index 827e545..25a7590 100644
+--- a/board/sunxi/board.c
++++ b/board/sunxi/board.c
+@@ -996,3 +996,11 @@ int board_fit_config_name_match(const char *name)
+ 	return ret;
+ }
+ #endif /* CONFIG_SPL_LOAD_FIT */
++
++#if CONFIG_IS_ENABLED(NAND_HYNIX_H27UCG8T2ATR_READ_RETRY)
++/* bootm calls this right before the kernel: default NAND read thresholds */
++void board_quiesce_devices(void)
++{
++	nand_hynix_rr_quiesce();
++}
++#endif
+diff --git a/drivers/mtd/nand/raw/Kconfig b/drivers/mtd/nand/raw/Kconfig
+index 8aaba8b..74d4fd5 100644
+--- a/drivers/mtd/nand/raw/Kconfig
++++ b/drivers/mtd/nand/raw/Kconfig
+@@ -402,6 +402,23 @@ config NAND_SUNXI_SPL_USABLE_PAGE_SIZE
+ 
+ endif
+ 
++config NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
++	bool "Read-retry for the SK Hynix H27UCG8T2ATR-BC"
++	default y if NAND_SUNXI
++	help
++	  Read the read-retry table from the OTP page of an SK Hynix
++	  H27UCG8T2ATR-BC (ID ad de 94 da 74 c4, 8 GiB MLC) during NAND
++	  detection. The NAND core then retries an uncorrectable page with
++	  the seven other threshold sets before it gives up.
++	  The table must pass its checks (header 08 08, at least two
++	  intact copies with matching inverses, all intact copies equal);
++	  otherwise read-retry stays off and the NAND works as before.
++	  The default thresholds are written back before the kernel starts.
++	  The OTP access sends FFh 36h 16h 17h 04h 19h 00h 30h 38h, no
++	  program or erase command. Other chips are not affected.
++	  U-Boot proper only; the SPL is unchanged. On by default with
++	  NAND_SUNXI because it does nothing for any other chip.
++
+ config NAND_ARASAN
+ 	bool "Configure Arasan Nand"
+ 	select SYS_NAND_SELF_INIT
+diff --git a/drivers/mtd/nand/raw/Makefile b/drivers/mtd/nand/raw/Makefile
+index a398aa9..e804e21 100644
+--- a/drivers/mtd/nand/raw/Makefile
++++ b/drivers/mtd/nand/raw/Makefile
+@@ -40,6 +40,7 @@ obj-y += nand_micron.o
+ obj-y += nand_samsung.o
+ obj-y += nand_toshiba.o
+ obj-y += nand_timings.o
++obj-$(CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY) += nand_hynix_rr.o hynix_rr.o
+ 
+ endif # not spl
+ 
+diff --git a/drivers/mtd/nand/raw/hynix_rr.c b/drivers/mtd/nand/raw/hynix_rr.c
+new file mode 100644
+index 0000000..255376f
+--- /dev/null
++++ b/drivers/mtd/nand/raw/hynix_rr.c
+@@ -0,0 +1,496 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Read-retry for the SK Hynix H27UCG8T2ATR-BC: portable core.
++ * See hynix_rr.h for the interface and SPEC.md for the specification.
++ *
++ * Vendor references ("vendor :N") are lines of
++ * repo/drivers/sunxi-nand-v12/lib/src/boot0/nfc_for_boot0.c.
++ */
++#ifdef __KERNEL__
++#include <linux/errno.h>
++#include <linux/string.h>
++#else
++#include <errno.h>
++#include <string.h>
++#endif
++
++#include "hynix_rr.h"
++
++#define ARRAY_LEN(a)	(sizeof(a) / sizeof((a)[0]))
++
++const u8 hynix_rr_chip_id[6] = { 0xad, 0xde, 0x94, 0xda, 0x74, 0xc4 };
++const char hynix_rr_model_prefix[] = "H27UCG8T2ATR";
++
++/* SPEC §1; vendor :1220-1230 (read-retry mode 2) */
++const u8 hynix_rr_reg_addr[HYNIX_RR_REGS] = {
++	0xcc, 0xbf, 0xaa, 0xab, 0xcd, 0xad, 0xae, 0xaf
++};
++
++/* SPEC §3.1: enter the OTP page and read it; vendor :956-1040 */
++const struct hynix_rr_op hynix_rr_otp_entry_ops[] = {
++	{ .type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET },
++	{ .type = HYNIX_RR_OP_CMD_ADDR_DOUT, .cmd = HYNIX_RR_CMD_SET_PARAM,
++	  .addr = HYNIX_RR_OTP_REG_A, .data = HYNIX_RR_OTP_VAL_A },
++	{ .type = HYNIX_RR_OP_ADDR, .addr = HYNIX_RR_OTP_REG_B },
++	{ .type = HYNIX_RR_OP_DOUT, .data = HYNIX_RR_OTP_VAL_B },
++	{ .type = HYNIX_RR_OP_CMD, .cmd = HYNIX_RR_CMD_APPLY },
++	{ .type = HYNIX_RR_OP_CMD, .cmd = HYNIX_RR_CMD_OTP_1 },
++	{ .type = HYNIX_RR_OP_CMD, .cmd = HYNIX_RR_CMD_OTP_2 },
++	{ .type = HYNIX_RR_OP_CMD, .cmd = HYNIX_RR_CMD_OTP_3 },
++	{ .type = HYNIX_RR_OP_READ_PAGE, .page = HYNIX_RR_OTP_PAGE,
++	  .len = HYNIX_RR_HDR_BYTES },
++	{ .type = HYNIX_RR_OP_DIN, .len = HYNIX_RR_OTP_BYTES },
++};
++const unsigned int hynix_rr_otp_entry_nops = ARRAY_LEN(hynix_rr_otp_entry_ops);
++
++/* SPEC §3.2: leave the OTP page; vendor :1065-1075. Always sent. */
++const struct hynix_rr_op hynix_rr_otp_exit_ops[] = {
++	{ .type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET },
++	{ .type = HYNIX_RR_OP_CMD_WAIT, .cmd = HYNIX_RR_CMD_OTP_EXIT },
++};
++const unsigned int hynix_rr_otp_exit_nops = ARRAY_LEN(hynix_rr_otp_exit_ops);
++
++/*
++ * Allow-list of everything this code may put on the bus (SPEC §2). The
++ * executors are only reached through hynix_rr_exec(), which refuses any
++ * other operation. In particular no program (80h, 81h, 85h, 10h, 11h, 15h)
++ * and no erase (60h, D0h, D1h) opcode can be emitted.
++ */
++bool hynix_rr_op_allowed(const struct hynix_rr_op *op)
++{
++	switch (op->type) {
++	case HYNIX_RR_OP_RESET:
++		return op->cmd == HYNIX_RR_CMD_RESET;
++	case HYNIX_RR_OP_CMD:
++		return op->cmd == HYNIX_RR_CMD_APPLY ||
++		       op->cmd == HYNIX_RR_CMD_OTP_1 ||
++		       op->cmd == HYNIX_RR_CMD_OTP_2 ||
++		       op->cmd == HYNIX_RR_CMD_OTP_3;
++	case HYNIX_RR_OP_CMD_WAIT:
++		return op->cmd == HYNIX_RR_CMD_OTP_EXIT;
++	case HYNIX_RR_OP_CMD_ADDR_DOUT:
++		return op->cmd == HYNIX_RR_CMD_SET_PARAM;
++	case HYNIX_RR_OP_ADDR:
++	case HYNIX_RR_OP_DOUT:
++		return true;
++	case HYNIX_RR_OP_CMD_ADDR_DIN:
++		return op->cmd == HYNIX_RR_CMD_GET_PARAM && op->len == 1;
++	case HYNIX_RR_OP_READ_PAGE:
++		return op->page == HYNIX_RR_OTP_PAGE &&
++		       op->len == HYNIX_RR_HDR_BYTES;
++	case HYNIX_RR_OP_DIN:
++		return op->len == HYNIX_RR_OTP_BYTES;
++	default:
++		return false;
++	}
++}
++
++static int add_cycle(struct hynix_rr_cycle *cy, int n, int max, u8 type,
++		     u8 byte, u16 len)
++{
++	if (n >= max)
++		return -1;
++	cy[n].type = type;
++	cy[n].byte = byte;
++	cy[n].len = len;
++	return n + 1;
++}
++
++/*
++ * The bus cycles of one operation (8-bit bus, 2 column and 3 row address
++ * cycles as on this chip). Returns the number of cycles, or -EINVAL.
++ */
++int hynix_rr_op_cycles(const struct hynix_rr_op *op,
++		       struct hynix_rr_cycle *cy, int max)
++{
++	int n = 0;
++
++#define CY(t, b, l) do {				\
++		n = add_cycle(cy, n, max, (t), (b), (l));	\
++		if (n < 0)					\
++			return -EINVAL;				\
++	} while (0)
++
++	switch (op->type) {
++	case HYNIX_RR_OP_RESET:
++		CY(HYNIX_RR_CY_CMD, HYNIX_RR_CMD_RESET, 0);
++		CY(HYNIX_RR_CY_WAIT, 0, 0);
++		break;
++	case HYNIX_RR_OP_CMD:
++		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
++		break;
++	case HYNIX_RR_OP_CMD_WAIT:
++		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
++		CY(HYNIX_RR_CY_WAIT, 0, 0);
++		break;
++	case HYNIX_RR_OP_CMD_ADDR_DOUT:
++		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
++		CY(HYNIX_RR_CY_ADDR, op->addr, 0);
++		CY(HYNIX_RR_CY_DOUT, op->data, 0);
++		break;
++	case HYNIX_RR_OP_ADDR:
++		CY(HYNIX_RR_CY_ADDR, op->addr, 0);
++		break;
++	case HYNIX_RR_OP_DOUT:
++		CY(HYNIX_RR_CY_DOUT, op->data, 0);
++		break;
++	case HYNIX_RR_OP_CMD_ADDR_DIN:
++		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
++		CY(HYNIX_RR_CY_ADDR, op->addr, 0);
++		CY(HYNIX_RR_CY_DIN, 0, op->len);
++		break;
++	case HYNIX_RR_OP_READ_PAGE:
++		CY(HYNIX_RR_CY_CMD, HYNIX_RR_CMD_READ0, 0);
++		CY(HYNIX_RR_CY_ADDR, 0x00, 0);		/* column, low */
++		CY(HYNIX_RR_CY_ADDR, 0x00, 0);		/* column, high */
++		CY(HYNIX_RR_CY_ADDR, op->page & 0xff, 0);
++		CY(HYNIX_RR_CY_ADDR, (op->page >> 8) & 0xff, 0);
++		CY(HYNIX_RR_CY_ADDR, (op->page >> 16) & 0xff, 0);
++		CY(HYNIX_RR_CY_CMD, HYNIX_RR_CMD_READSTART, 0);
++		CY(HYNIX_RR_CY_WAIT, 0, 0);
++		CY(HYNIX_RR_CY_DIN, 0, op->len);
++		break;
++	case HYNIX_RR_OP_DIN:
++		CY(HYNIX_RR_CY_DIN, 0, op->len);
++		break;
++	default:
++		return -EINVAL;
++	}
++#undef CY
++	return n;
++}
++
++/*
++ * SPEC §5: level @level = table row @level, one register per
++ * 36h/addr/data + 16h frame, in hynix_rr_reg_addr order.
++ * Vendor _vender_set_param() :845-884, called from NFC_ReadRetry() :1147.
++ */
++unsigned int hynix_rr_build_set_level(const struct hynix_rr_table *t,
++				      unsigned int level,
++				      struct hynix_rr_op *ops)
++{
++	unsigned int i, n = 0;
++
++	if (level >= HYNIX_RR_LEVELS)
++		return 0;
++	for (i = 0; i < HYNIX_RR_REGS; i++) {
++		ops[n++] = (struct hynix_rr_op) {
++			.type = HYNIX_RR_OP_CMD_ADDR_DOUT,
++			.cmd = HYNIX_RR_CMD_SET_PARAM,
++			.addr = hynix_rr_reg_addr[i],
++			.data = t->val[level][i],
++		};
++		ops[n++] = (struct hynix_rr_op) {
++			.type = HYNIX_RR_OP_CMD,
++			.cmd = HYNIX_RR_CMD_APPLY,
++		};
++	}
++	return n;
++}
++
++/* SPEC §7 (diagnostic only): 37h/addr/1 byte per register; vendor :806-827 */
++unsigned int hynix_rr_build_get_regs(struct hynix_rr_op *ops)
++{
++	unsigned int i;
++
++	for (i = 0; i < HYNIX_RR_REGS; i++)
++		ops[i] = (struct hynix_rr_op) {
++			.type = HYNIX_RR_OP_CMD_ADDR_DIN,
++			.cmd = HYNIX_RR_CMD_GET_PARAM,
++			.addr = hynix_rr_reg_addr[i],
++			.len = 1,
++		};
++	return HYNIX_RR_REGS;
++}
++
++/*
++ * SPEC §4. Header 08 08 (vendor :1031). Copy j = otp[128j..128j+127]:
++ * 64 values, then their 64 inverses (vendor :1042-1060). Value byte
++ * 8 * level + reg (vendor :1128, NFC_GetOTPValue :1253-1255).
++ * Stricter than the vendor, which takes the first intact copy: at least
++ * HYNIX_RR_MIN_INTACT copies must be intact, all intact copies must agree,
++ * and a table whose levels are all equal is refused.
++ */
++enum hynix_rr_verdict hynix_rr_parse(const u8 *hdr, const u8 *otp,
++				     struct hynix_rr_table *t,
++				     struct hynix_rr_parse_info *info)
++{
++	const u8 *used = NULL;
++	enum hynix_rr_verdict v = HYNIX_RR_TABLE_OK;
++	unsigned int i, j, l;
++
++	memset(info, 0, sizeof(*info));
++	info->hdr[0] = hdr[0];
++	info->hdr[1] = hdr[1];
++	info->used_copy = 0xff;
++
++	for (j = 0; j < HYNIX_RR_COPIES; j++) {
++		const u8 *p = otp + j * HYNIX_RR_COPY_BYTES;
++
++		info->first_bad[j] = 0xff;
++		for (i = 0; i < HYNIX_RR_SET_BYTES; i++) {
++			if ((u8)(p[i] ^ p[i + HYNIX_RR_SET_BYTES]) != 0xff) {
++				info->first_bad[j] = i;
++				break;
++			}
++		}
++		if (i == HYNIX_RR_SET_BYTES) {
++			info->intact_mask |= 1u << j;
++			info->nintact++;
++		}
++	}
++
++	if (hdr[0] != HYNIX_RR_LEVELS || hdr[1] != HYNIX_RR_REGS) {
++		v = HYNIX_RR_BAD_HEADER;
++		goto out;
++	}
++	if (info->nintact < HYNIX_RR_MIN_INTACT) {
++		v = HYNIX_RR_TOO_FEW_COPIES;
++		goto out;
++	}
++	for (j = 0; j < HYNIX_RR_COPIES; j++) {
++		const u8 *p = otp + j * HYNIX_RR_COPY_BYTES;
++
++		if (!(info->intact_mask & (1u << j)))
++			continue;
++		if (!used) {
++			used = p;
++			info->used_copy = j;
++		} else if (memcmp(used, p, HYNIX_RR_SET_BYTES)) {
++			v = HYNIX_RR_COPIES_DIFFER;
++			goto out;
++		}
++	}
++	for (l = 1; l < HYNIX_RR_LEVELS; l++)
++		if (memcmp(used, used + l * HYNIX_RR_REGS, HYNIX_RR_REGS))
++			break;
++	if (l == HYNIX_RR_LEVELS) {
++		v = HYNIX_RR_TABLE_FLAT;
++		goto out;
++	}
++	memcpy(t->val, used, HYNIX_RR_SET_BYTES);
++out:
++	info->verdict = v;
++	return v;
++}
++
++const char *hynix_rr_verdict_str(unsigned int verdict)
++{
++	switch (verdict) {
++	case HYNIX_RR_TABLE_OK:
++		return "ok";
++	case HYNIX_RR_BAD_HEADER:
++		return "header is not 08 08";
++	case HYNIX_RR_TOO_FEW_COPIES:
++		return "fewer than 2 copies match their inverse";
++	case HYNIX_RR_COPIES_DIFFER:
++		return "intact copies differ";
++	case HYNIX_RR_TABLE_FLAT:
++		return "all levels are identical";
++	default:
++		return "?";
++	}
++}
++
++int hynix_rr_exec(const struct hynix_rr_io *io, const struct hynix_rr_op *op,
++		  u8 *buf)
++{
++	if (!hynix_rr_op_allowed(op))
++		return -EINVAL;
++	return io->exec(io->ctx, op, buf);
++}
++
++/*
++ * SPEC §3: one OTP read. Stops at the first failing entry operation; the
++ * exit sequence is sent in every case, each of its operations even if the
++ * previous one failed. Returns the first error.
++ */
++int hynix_rr_read_otp(const struct hynix_rr_io *io, u8 *hdr, u8 *otp)
++{
++	unsigned int i;
++	int ret = 0, r;
++
++	for (i = 0; i < hynix_rr_otp_entry_nops && !ret; i++) {
++		const struct hynix_rr_op *op = &hynix_rr_otp_entry_ops[i];
++		u8 *buf = NULL;
++
++		if (op->type == HYNIX_RR_OP_READ_PAGE)
++			buf = hdr;
++		else if (op->type == HYNIX_RR_OP_DIN)
++			buf = otp;
++		ret = hynix_rr_exec(io, op, buf);
++	}
++	for (i = 0; i < hynix_rr_otp_exit_nops; i++) {
++		r = hynix_rr_exec(io, &hynix_rr_otp_exit_ops[i], NULL);
++		if (!ret)
++			ret = r;
++	}
++	return ret;
++}
++
++int hynix_rr_write_level(const struct hynix_rr_io *io,
++			 const struct hynix_rr_table *t, unsigned int level)
++{
++	struct hynix_rr_op ops[HYNIX_RR_SET_LEVEL_OPS];
++	unsigned int i, n;
++	int ret;
++
++	n = hynix_rr_build_set_level(t, level, ops);
++	if (!n)
++		return -EINVAL;
++	for (i = 0; i < n; i++) {
++		ret = hynix_rr_exec(io, &ops[i], NULL);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++/*
++ * SPEC §5.2: restore initiated by the platform code (stale level, unload,
++ * reboot, before booting an OS). FFh first, so that a parameter frame left
++ * open by an aborted write cannot take the first register, then level 0.
++ */
++int hynix_rr_restore_defaults(const struct hynix_rr_io *io,
++			      const struct hynix_rr_table *t)
++{
++	static const struct hynix_rr_op reset = {
++		.type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET,
++	};
++	int ret;
++
++	ret = hynix_rr_exec(io, &reset, NULL);
++	if (ret)
++		return ret;
++	return hynix_rr_write_level(io, t, 0);
++}
++
++int hynix_rr_read_regs(const struct hynix_rr_io *io, u8 *regs)
++{
++	struct hynix_rr_op ops[HYNIX_RR_GET_REGS_OPS];
++	unsigned int i, n;
++	int ret;
++
++	n = hynix_rr_build_get_regs(ops);
++	for (i = 0; i < n; i++) {
++		ret = hynix_rr_exec(io, &ops[i], &regs[i]);
++		if (ret)
++			return ret;
++	}
++	return 0;
++}
++
++/*
++ * SPEC §3-§5: up to HYNIX_RR_OTP_ATTEMPTS OTP reads (vendor :1279-1285)
++ * until the table validates, then write level 0 (vendor
++ * NFC_SetDefaultParam() :1306-1327, called after NFC_GetDefaultParam() by
++ * nand_simple_for_boot0.c:366-367). A bus error ends the procedure at once.
++ * Returns 0, the bus error, or -EBADMSG if no attempt validated; in the
++ * last case nothing is written after the final exit sequence.
++ */
++int hynix_rr_init_chip(const struct hynix_rr_io *io, u8 *hdr, u8 *otp,
++		       struct hynix_rr_table *t, struct hynix_rr_probe *res)
++{
++	enum hynix_rr_verdict v = HYNIX_RR_TOO_FEW_COPIES;
++	int ret;
++
++	memset(res, 0, sizeof(*res));
++	while (res->attempts < HYNIX_RR_OTP_ATTEMPTS) {
++		res->attempts++;
++		ret = hynix_rr_read_otp(io, hdr, otp);
++		if (ret) {
++			res->bus_error = ret;
++			return ret;
++		}
++		v = hynix_rr_parse(hdr, otp, t, &res->info);
++		if (v == HYNIX_RR_TABLE_OK)
++			break;
++	}
++	if (v != HYNIX_RR_TABLE_OK)
++		return -EBADMSG;
++
++	ret = hynix_rr_write_level(io, t, 0);
++	if (ret)
++		res->bus_error = ret;
++	return ret;
++}
++
++/* --- accounting (SPEC §6) ------------------------------------------------ */
++
++void hynix_rr_state_init(struct hynix_rr_state *s)
++{
++	memset(s, 0, sizeof(*s));
++	s->level = 0;
++}
++
++void hynix_rr_note_set(struct hynix_rr_state *s, int level, bool ok,
++		       enum hynix_rr_origin origin)
++{
++	if (!ok) {
++		s->st.set_errors++;
++		if (s->in_seq)
++			s->st.set_aborts++;
++		s->in_seq = false;
++		s->level = HYNIX_RR_LEVEL_UNKNOWN;
++		s->stale = true;
++		return;
++	}
++
++	if (origin == HYNIX_RR_BY_MODULE) {
++		if (level == 0 && s->stale)
++			s->st.stale_restores++;
++		s->in_seq = false;
++		s->stale = false;
++		s->level = level;
++		return;
++	}
++
++	/* the NAND core: 1, 2, .., n-1 after failures, then 0 */
++	if (level == 0) {
++		if (s->in_seq)
++			s->st.out_of_order++;	/* ended without an outcome */
++		s->in_seq = false;
++	} else if (level == 1) {
++		if (s->in_seq)
++			s->st.out_of_order++;
++		s->st.sequences++;
++		s->in_seq = true;
++	} else {
++		if (!s->in_seq || s->level != level - 1)
++			s->st.out_of_order++;
++		s->in_seq = true;
++	}
++	s->stale = false;
++	s->level = level;
++}
++
++void hynix_rr_note_read(struct hynix_rr_state *s,
++			enum hynix_rr_read_result r)
++{
++	if (!s->in_seq) {
++		if (s->level != 0)
++			s->st.stale_reads++;
++		return;
++	}
++
++	s->st.attempts++;
++	switch (r) {
++	case HYNIX_RR_READ_OK:
++		s->st.recovered++;
++		if (s->level > 0 && s->level < HYNIX_RR_LEVELS)
++			s->st.recovered_at[s->level]++;
++		s->in_seq = false;
++		break;
++	case HYNIX_RR_READ_ECC_FAIL:
++		if (s->level == HYNIX_RR_LEVELS - 1) {
++			s->st.exhausted++;
++			s->in_seq = false;
++		}
++		break;
++	case HYNIX_RR_READ_IO_ERR:
++		s->st.io_aborts++;
++		s->in_seq = false;
++		s->stale = true;
++		break;
++	}
++}
+diff --git a/drivers/mtd/nand/raw/hynix_rr.h b/drivers/mtd/nand/raw/hynix_rr.h
+new file mode 100644
+index 0000000..ef543ac
+--- /dev/null
++++ b/drivers/mtd/nand/raw/hynix_rr.h
+@@ -0,0 +1,227 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Read-retry for the SK Hynix H27UCG8T2ATR-BC (ID ad de 94 da 74 c4).
++ *
++ * Portable core shared by the Linux module (ctnand_rr), the U-Boot patch (P6)
++ * and the userspace tests. It holds the command sequences as data, the OTP
++ * table parser and validator, and the retry accounting. It does no I/O of its
++ * own: every bus operation goes through hynix_rr_io.exec(), which the caller
++ * implements for its NAND controller.
++ *
++ * SPEC.md in this directory is the normative description; the section
++ * numbers in the comments below refer to it.
++ */
++#ifndef HYNIX_RR_H
++#define HYNIX_RR_H
++
++#ifdef __KERNEL__		/* Linux and U-Boot both define __KERNEL__ */
++#include <linux/types.h>
++#else
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++typedef uint8_t u8;
++typedef uint16_t u16;
++typedef uint32_t u32;
++#endif
++
++/* Geometry of the table (SPEC §1, §4) */
++#define HYNIX_RR_LEVELS		8	/* level 0 = default, 1..7 = retry */
++#define HYNIX_RR_REGS		8	/* registers per level */
++#define HYNIX_RR_COPIES		8	/* copies of the table in the OTP page */
++#define HYNIX_RR_SET_BYTES	(HYNIX_RR_LEVELS * HYNIX_RR_REGS)	/* 64 */
++#define HYNIX_RR_COPY_BYTES	(2 * HYNIX_RR_SET_BYTES)	/* 128 */
++#define HYNIX_RR_OTP_BYTES	(HYNIX_RR_COPIES * HYNIX_RR_COPY_BYTES)	/* 1024 */
++#define HYNIX_RR_HDR_BYTES	2
++#define HYNIX_RR_OTP_PAGE	0x200	/* row address of the OTP page */
++#define HYNIX_RR_OTP_ATTEMPTS	5	/* vendor: NFC_GetDefaultParam() */
++#define HYNIX_RR_MIN_INTACT	2	/* agreeing intact copies required */
++
++/* Opcodes used by this code, and nothing else (SPEC §2) */
++#define HYNIX_RR_CMD_READ0	0x00
++#define HYNIX_RR_CMD_OTP_2	0x04
++#define HYNIX_RR_CMD_APPLY	0x16
++#define HYNIX_RR_CMD_OTP_1	0x17
++#define HYNIX_RR_CMD_OTP_3	0x19
++#define HYNIX_RR_CMD_READSTART	0x30
++#define HYNIX_RR_CMD_SET_PARAM	0x36
++#define HYNIX_RR_CMD_GET_PARAM	0x37
++#define HYNIX_RR_CMD_OTP_EXIT	0x38
++#define HYNIX_RR_CMD_RESET	0xff
++
++/* Values written while entering the OTP page (SPEC §3.1) */
++#define HYNIX_RR_OTP_REG_A	0xff
++#define HYNIX_RR_OTP_VAL_A	0x40
++#define HYNIX_RR_OTP_REG_B	0xcc
++#define HYNIX_RR_OTP_VAL_B	0x4d
++
++#define HYNIX_RR_LEVEL_UNKNOWN	(-1)
++
++extern const u8 hynix_rr_chip_id[6];
++extern const char hynix_rr_model_prefix[];
++extern const u8 hynix_rr_reg_addr[HYNIX_RR_REGS];
++
++/*
++ * One bus transaction. Each type is a fixed sequence of NAND bus cycles
++ * (CLE = command latch, ALE = address latch, DOUT = host to chip, DIN = chip
++ * to host). An executor must issue exactly these cycles, in this order, and
++ * nothing in between. The cycles are listed by hynix_rr_op_cycles().
++ */
++enum hynix_rr_op_type {
++	HYNIX_RR_OP_RESET = 1,		/* CLE FFh, wait ready */
++	HYNIX_RR_OP_CMD,		/* CLE cmd */
++	HYNIX_RR_OP_CMD_WAIT,		/* CLE cmd, wait ready */
++	HYNIX_RR_OP_CMD_ADDR_DOUT,	/* CLE cmd, ALE addr, DOUT data */
++	HYNIX_RR_OP_ADDR,		/* ALE addr */
++	HYNIX_RR_OP_DOUT,		/* DOUT data */
++	HYNIX_RR_OP_CMD_ADDR_DIN,	/* CLE cmd, ALE addr, DIN len */
++	HYNIX_RR_OP_READ_PAGE,		/* CLE 00h, ALE x5, CLE 30h, wait, DIN len */
++	HYNIX_RR_OP_DIN,		/* DIN len */
++};
++
++struct hynix_rr_op {
++	u8 type;	/* enum hynix_rr_op_type */
++	u8 cmd;
++	u8 addr;
++	u8 data;
++	u16 len;	/* DIN bytes */
++	u32 page;	/* READ_PAGE row address; column is always 0 */
++};
++
++/* Bus cycles, for tests and for printing the sequences */
++enum hynix_rr_cycle_type {
++	HYNIX_RR_CY_CMD = 1,
++	HYNIX_RR_CY_ADDR,
++	HYNIX_RR_CY_DOUT,
++	HYNIX_RR_CY_DIN,
++	HYNIX_RR_CY_WAIT,
++};
++
++struct hynix_rr_cycle {
++	u8 type;	/* enum hynix_rr_cycle_type */
++	u8 byte;	/* CMD, ADDR, DOUT */
++	u16 len;	/* DIN */
++};
++
++#define HYNIX_RR_MAX_OP_CYCLES	9
++
++/* The fixed sequences of SPEC §3 */
++extern const struct hynix_rr_op hynix_rr_otp_entry_ops[];
++extern const unsigned int hynix_rr_otp_entry_nops;
++extern const struct hynix_rr_op hynix_rr_otp_exit_ops[];
++extern const unsigned int hynix_rr_otp_exit_nops;
++
++#define HYNIX_RR_SET_LEVEL_OPS	(2 * HYNIX_RR_REGS)
++#define HYNIX_RR_GET_REGS_OPS	HYNIX_RR_REGS
++
++/* Validated table: val[level][register index] */
++struct hynix_rr_table {
++	u8 val[HYNIX_RR_LEVELS][HYNIX_RR_REGS];
++};
++
++enum hynix_rr_verdict {
++	HYNIX_RR_TABLE_OK = 0,
++	HYNIX_RR_BAD_HEADER,		/* header is not 08 08 */
++	HYNIX_RR_TOO_FEW_COPIES,	/* < HYNIX_RR_MIN_INTACT pass the inverse check */
++	HYNIX_RR_COPIES_DIFFER,		/* two intact copies disagree */
++	HYNIX_RR_TABLE_FLAT,		/* all levels equal level 0 */
++};
++
++struct hynix_rr_parse_info {
++	u8 hdr[HYNIX_RR_HDR_BYTES];
++	u8 intact_mask;		/* bit j: copy j passes the inverse check */
++	u8 used_copy;		/* copy taken into the table (lowest intact) */
++	u8 nintact;		/* number of intact copies */
++	u8 first_bad[HYNIX_RR_COPIES];	/* first failing byte, 0xff if intact */
++	u8 verdict;		/* enum hynix_rr_verdict */
++};
++
++/* Bus executor supplied by the platform glue */
++struct hynix_rr_io {
++	/*
++	 * Issue @op on the selected chip. @buf receives op->len bytes for
++	 * HYNIX_RR_OP_READ_PAGE, HYNIX_RR_OP_DIN and HYNIX_RR_OP_CMD_ADDR_DIN,
++	 * and is NULL otherwise. Return 0 or a negative errno.
++	 */
++	int (*exec)(void *ctx, const struct hynix_rr_op *op, u8 *buf);
++	void *ctx;
++};
++
++/* Result of hynix_rr_init_chip() */
++struct hynix_rr_probe {
++	unsigned int attempts;		/* OTP reads issued */
++	int bus_error;			/* first executor error, 0 if none */
++	struct hynix_rr_parse_info info;	/* of the last attempt */
++};
++
++/* --- sequences ----------------------------------------------------------- */
++
++bool hynix_rr_op_allowed(const struct hynix_rr_op *op);
++int hynix_rr_op_cycles(const struct hynix_rr_op *op,
++		       struct hynix_rr_cycle *cy, int max);
++unsigned int hynix_rr_build_set_level(const struct hynix_rr_table *t,
++				      unsigned int level,
++				      struct hynix_rr_op *ops);
++unsigned int hynix_rr_build_get_regs(struct hynix_rr_op *ops);
++
++/* --- table --------------------------------------------------------------- */
++
++enum hynix_rr_verdict hynix_rr_parse(const u8 *hdr, const u8 *otp,
++				     struct hynix_rr_table *t,
++				     struct hynix_rr_parse_info *info);
++const char *hynix_rr_verdict_str(unsigned int verdict);
++
++/* --- procedures (all bus access through io->exec) ------------------------ */
++
++int hynix_rr_exec(const struct hynix_rr_io *io, const struct hynix_rr_op *op,
++		  u8 *buf);
++int hynix_rr_read_otp(const struct hynix_rr_io *io, u8 *hdr, u8 *otp);
++int hynix_rr_write_level(const struct hynix_rr_io *io,
++			 const struct hynix_rr_table *t, unsigned int level);
++int hynix_rr_restore_defaults(const struct hynix_rr_io *io,
++			      const struct hynix_rr_table *t);
++int hynix_rr_read_regs(const struct hynix_rr_io *io, u8 *regs);
++int hynix_rr_init_chip(const struct hynix_rr_io *io, u8 *hdr, u8 *otp,
++		       struct hynix_rr_table *t, struct hynix_rr_probe *res);
++
++/* --- retry accounting (SPEC §6) ------------------------------------------ */
++
++enum hynix_rr_read_result {
++	HYNIX_RR_READ_OK = 0,		/* no ECC failure in this read */
++	HYNIX_RR_READ_ECC_FAIL,		/* ECC failure counted by the read */
++	HYNIX_RR_READ_IO_ERR,		/* the read returned an error */
++};
++
++enum hynix_rr_origin {
++	HYNIX_RR_BY_CORE = 0,		/* setup_read_retry() from the NAND core */
++	HYNIX_RR_BY_MODULE,		/* restore or forced level by the glue */
++};
++
++struct hynix_rr_stats {
++	unsigned long sequences;	/* core set level 1: a page entered retry */
++	unsigned long attempts;		/* reads at a retry level in a sequence */
++	unsigned long recovered;	/* sequences ended by a clean read */
++	unsigned long recovered_at[HYNIX_RR_LEVELS];	/* [0] unused */
++	unsigned long exhausted;	/* ECC failure at the last level */
++	unsigned long io_aborts;	/* read error in a sequence (core aborts) */
++	unsigned long set_errors;	/* failed register writes (any origin) */
++	unsigned long set_aborts;	/* sequences ended by a failed write */
++	unsigned long stale_reads;	/* reads while left at a non-default level */
++	unsigned long stale_restores;	/* level 0 written by the glue */
++	unsigned long out_of_order;	/* core steps other than 0,1,..,7,0 */
++};
++
++struct hynix_rr_state {
++	int level;		/* level in the chip, HYNIX_RR_LEVEL_UNKNOWN */
++	bool in_seq;		/* core sequence open: level 1 set, no outcome yet */
++	bool stale;		/* chip left at a non-default level by an abort */
++	struct hynix_rr_stats st;
++};
++
++void hynix_rr_state_init(struct hynix_rr_state *s);
++void hynix_rr_note_set(struct hynix_rr_state *s, int level, bool ok,
++		       enum hynix_rr_origin origin);
++void hynix_rr_note_read(struct hynix_rr_state *s,
++			enum hynix_rr_read_result r);
++
++#endif /* HYNIX_RR_H */
+diff --git a/drivers/mtd/nand/raw/nand_base.c b/drivers/mtd/nand/raw/nand_base.c
+index 8f6acb0..4b30c77 100644
+--- a/drivers/mtd/nand/raw/nand_base.c
++++ b/drivers/mtd/nand/raw/nand_base.c
+@@ -2484,6 +2484,14 @@ read_retry:
+ 			chip->select_chip(mtd, chipnr);
+ 		}
+ 	}
++
++	/*
++	 * A read error, or a failed setup_read_retry(), ends the loop
++	 * without the switch back to mode 0 above. Do it here, so that the
++	 * chip never stays at a retry level.
++	 */
++	if (retry_mode)
++		nand_setup_read_retry(mtd, 0);
+ 	chip->select_chip(mtd, -1);
+ 
+ 	ops->retlen = ops->len - (size_t) readlen;
+diff --git a/drivers/mtd/nand/raw/nand_hynix.c b/drivers/mtd/nand/raw/nand_hynix.c
+index 547ce7c..c444a1a 100644
+--- a/drivers/mtd/nand/raw/nand_hynix.c
++++ b/drivers/mtd/nand/raw/nand_hynix.c
+@@ -76,6 +76,9 @@ static int hynix_nand_init(struct nand_chip *chip)
+ 	else
+ 		chip->bbt_options |= NAND_BBT_SCAN2NDPAGE;
+ 
++	if (CONFIG_IS_ENABLED(NAND_HYNIX_H27UCG8T2ATR_READ_RETRY))
++		nand_hynix_h27ucg8t2atr_rr_init(chip);
++
+ 	return 0;
+ }
+ 
+diff --git a/drivers/mtd/nand/raw/nand_hynix_rr.c b/drivers/mtd/nand/raw/nand_hynix_rr.c
+new file mode 100644
+index 0000000..afb93dd
+--- /dev/null
++++ b/drivers/mtd/nand/raw/nand_hynix_rr.c
+@@ -0,0 +1,191 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Read-retry for the SK Hynix H27UCG8T2ATR-BC (ID ad de 94 da 74 c4).
++ *
++ * The sequences, the OTP table layout and its validation are in hynix_rr.c,
++ * which is shared with the Linux module ctnand_rr (see its SPEC.md). This
++ * file only maps the operations onto the legacy raw NAND interface:
++ * cmd_ctrl() for command and address cycles, read_buf()/write_buf() for
++ * data, and the core's nand_*_op() helpers.
++ *
++ * nand_hynix_h27ucg8t2atr_rr_init() runs from hynix_nand_init(), i.e.
++ * during nand_scan_ident(), with chip 0 selected and the controller still at
++ * its initial (ONFI mode 0) timings. It reads and validates the table,
++ * writes level 0 and installs setup_read_retry; nand_do_read_ops() then
++ * steps through levels 1..7 on an uncorrectable page and returns to 0.
++ * nand_hynix_rr_quiesce() writes level 0 again before Linux starts.
++ */
++#include <common.h>
++#include <linux/delay.h>
++#include <linux/errno.h>
++#include <linux/mtd/rawnand.h>
++#include <linux/string.h>
++
++#include "hynix_rr.h"
++
++static struct {
++	struct nand_chip *chip;		/* set when read-retry is installed */
++	struct hynix_rr_table table;
++	u8 raw[HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES];
++	unsigned int sequences;		/* pages that needed a retry */
++	unsigned int errors;		/* failed register writes */
++} hrr;
++
++/* tWB, then R/B# (or the chip delay when there is no R/B# line) */
++static void hynix_rr_wait_ready(struct mtd_info *mtd)
++{
++	struct nand_chip *chip = mtd_to_nand(mtd);
++
++	if (!chip->dev_ready) {
++		udelay(chip->chip_delay);
++		return;
++	}
++	ndelay(100);
++	nand_wait_ready(mtd);
++}
++
++/*
++ * One command cycle and/or one address cycle, then flush. Not cmdfunc():
++ * nand_command_lp() sends two column cycles, and with NAND_CMD_NONE it
++ * would latch FFh on sunxi_nand.
++ */
++static void hynix_rr_cycles(struct mtd_info *mtd, int cmd, int addr)
++{
++	struct nand_chip *chip = mtd_to_nand(mtd);
++
++	if (cmd >= 0)
++		chip->cmd_ctrl(mtd, cmd, NAND_NCE | NAND_CLE | NAND_CTRL_CHANGE);
++	if (addr >= 0)
++		chip->cmd_ctrl(mtd, addr, NAND_NCE | NAND_ALE | NAND_CTRL_CHANGE);
++	chip->cmd_ctrl(mtd, NAND_CMD_NONE, NAND_NCE | NAND_CTRL_CHANGE);
++}
++
++static int hynix_rr_uboot_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
++{
++	struct nand_chip *chip = ctx;
++	struct mtd_info *mtd = nand_to_mtd(chip);
++
++	switch (op->type) {
++	case HYNIX_RR_OP_RESET:
++		return nand_reset_op(chip);
++	case HYNIX_RR_OP_CMD:
++		hynix_rr_cycles(mtd, op->cmd, -1);
++		return 0;
++	case HYNIX_RR_OP_CMD_WAIT:
++		hynix_rr_cycles(mtd, op->cmd, -1);
++		hynix_rr_wait_ready(mtd);
++		return 0;
++	case HYNIX_RR_OP_CMD_ADDR_DOUT:
++		hynix_rr_cycles(mtd, op->cmd, op->addr);
++		return nand_write_data_op(chip, &op->data, 1, false);
++	case HYNIX_RR_OP_ADDR:
++		hynix_rr_cycles(mtd, -1, op->addr);
++		return 0;
++	case HYNIX_RR_OP_DOUT:
++		return nand_write_data_op(chip, &op->data, 1, false);
++	case HYNIX_RR_OP_CMD_ADDR_DIN:
++		hynix_rr_cycles(mtd, op->cmd, op->addr);
++		return nand_read_data_op(chip, buf, op->len, false);
++	case HYNIX_RR_OP_READ_PAGE:
++		return nand_read_page_op(chip, op->page, 0, buf, op->len);
++	case HYNIX_RR_OP_DIN:
++		return nand_read_data_op(chip, buf, op->len, false);
++	default:
++		return -EINVAL;
++	}
++}
++
++static int hynix_rr_setup_read_retry(struct mtd_info *mtd, int level)
++{
++	struct nand_chip *chip = mtd_to_nand(mtd);
++	struct hynix_rr_io io = { .exec = hynix_rr_uboot_exec, .ctx = chip };
++	int ret;
++
++	if (level < 0 || level >= HYNIX_RR_LEVELS)
++		return -EINVAL;
++	if (level == 1)
++		hrr.sequences++;
++	ret = hynix_rr_write_level(&io, &hrr.table, level);
++	if (ret)
++		hrr.errors++;
++	pr_debug("nand: read-retry level %d (%d)\n", level, ret);
++	return ret;
++}
++
++static const char *hynix_rr_check(struct nand_chip *chip)
++{
++	struct mtd_info *mtd = nand_to_mtd(chip);
++
++	if (chip->id.len < (int)sizeof(hynix_rr_chip_id) ||
++	    memcmp(chip->id.data, hynix_rr_chip_id, sizeof(hynix_rr_chip_id)))
++		return "";	/* another chip: stay silent */
++	if (!mtd->name || strncmp(mtd->name, hynix_rr_model_prefix,
++				  strlen(hynix_rr_model_prefix)))
++		return "model name does not match";
++	if (!(chip->options & NAND_NEED_SCRAMBLING))
++		return "NAND_NEED_SCRAMBLING is not set";
++	if (mtd->writesize != 8192 || mtd->oobsize != 640 ||
++	    mtd->erasesize != 0x200000)
++		return "unexpected geometry";
++	if (!chip->cmd_ctrl)
++		return "controller has no cmd_ctrl";
++	if (chip->setup_read_retry || chip->read_retries)
++		return "read-retry is already set up";
++	return NULL;
++}
++
++int nand_hynix_h27ucg8t2atr_rr_init(struct nand_chip *chip)
++{
++	struct hynix_rr_io io = { .exec = hynix_rr_uboot_exec, .ctx = chip };
++	struct hynix_rr_probe res;
++	const char *why;
++	int ret;
++
++	why = hynix_rr_check(chip);
++	if (why) {
++		if (*why)
++			printf("nand: H27UCG8T2ATR read-retry NOT enabled: %s\n", why);
++		return 0;
++	}
++
++	memset(&hrr, 0, sizeof(hrr));	/* this chip from now on */
++
++	ret = hynix_rr_init_chip(&io, hrr.raw,
++				 hrr.raw + HYNIX_RR_HDR_BYTES,
++				 &hrr.table, &res);
++	if (ret) {
++		printf("nand: H27UCG8T2ATR read-retry NOT enabled: %s (%d, %u attempts, header %02x %02x, intact copies %02x)\n",
++		       ret == -EBADMSG ? hynix_rr_verdict_str(res.info.verdict) :
++		       "bus error", ret, res.attempts, res.info.hdr[0],
++		       res.info.hdr[1], res.info.intact_mask);
++		return 0;	/* NAND works as before, without read-retry */
++	}
++
++	hrr.chip = chip;
++	chip->setup_read_retry = hynix_rr_setup_read_retry;
++	chip->read_retries = HYNIX_RR_LEVELS;
++	printf("nand: H27UCG8T2ATR read-retry enabled (OTP copy %u, intact %02x)\n",
++	       res.info.used_copy, res.info.intact_mask);
++	return 0;
++}
++
++/* Before the OS starts: default thresholds for the boot ROM, SPL and Linux */
++void nand_hynix_rr_quiesce(void)
++{
++	struct nand_chip *chip = hrr.chip;
++	struct hynix_rr_io io = { .exec = hynix_rr_uboot_exec, .ctx = chip };
++	struct mtd_info *mtd;
++	int ret;
++
++	if (!chip)
++		return;
++	mtd = nand_to_mtd(chip);
++	chip->select_chip(mtd, 0);
++	ret = hynix_rr_restore_defaults(&io, &hrr.table);
++	chip->select_chip(mtd, -1);
++	if (ret)
++		printf("nand: read-retry: restoring the default level failed (%d)\n", ret);
++	if (hrr.sequences || hrr.errors)
++		printf("nand: read-retry was needed for %u page reads (%u write errors)\n",
++		       hrr.sequences, hrr.errors);
++}
+diff --git a/drivers/mtd/nand/raw/sunxi_nand.c b/drivers/mtd/nand/raw/sunxi_nand.c
+index c378f08..7153eac 100644
+--- a/drivers/mtd/nand/raw/sunxi_nand.c
++++ b/drivers/mtd/nand/raw/sunxi_nand.c
+@@ -568,10 +568,14 @@ static void sunxi_nfc_cmd_ctrl(struct mtd_info *mtd, int dat,
+ 		if (!sunxi_nand->addr_cycles && !sunxi_nand->cmd_cycles)
+ 			return;
+ 
+-		if (sunxi_nand->cmd_cycles--)
++		/*
++		 * Compare, do not post-decrement: with no command cycle
++		 * (an address-only flush) the old code sent a stale CMD2.
++		 */
++		if (sunxi_nand->cmd_cycles > 0)
+ 			cmd |= NFC_SEND_CMD1 | sunxi_nand->cmd[0];
+ 
+-		if (sunxi_nand->cmd_cycles--) {
++		if (sunxi_nand->cmd_cycles > 1) {
+ 			cmd |= NFC_SEND_CMD2;
+ 			writel(sunxi_nand->cmd[1],
+ 			       nfc->regs + NFC_REG_RCMD_SET);
+diff --git a/include/linux/mtd/rawnand.h b/include/linux/mtd/rawnand.h
+index fb002ae..489642d 100644
+--- a/include/linux/mtd/rawnand.h
++++ b/include/linux/mtd/rawnand.h
+@@ -1140,6 +1140,8 @@ extern struct nand_manufacturer nand_manuf_ids[];
+ extern const struct nand_manufacturer_ops toshiba_nand_manuf_ops;
+ extern const struct nand_manufacturer_ops samsung_nand_manuf_ops;
+ extern const struct nand_manufacturer_ops hynix_nand_manuf_ops;
++/* nand_hynix_rr.c: read-retry for the SK Hynix H27UCG8T2ATR-BC */
++int nand_hynix_h27ucg8t2atr_rr_init(struct nand_chip *chip);
+ extern const struct nand_manufacturer_ops micron_nand_manuf_ops;
+ extern const struct nand_manufacturer_ops amd_nand_manuf_ops;
+ extern const struct nand_manufacturer_ops macronix_nand_manuf_ops;
+diff --git a/include/nand.h b/include/nand.h
+index 70c1286..58c7120 100644
+--- a/include/nand.h
++++ b/include/nand.h
+@@ -137,4 +137,11 @@ void sunxi_nand_init(void);
+  */
+ struct mtd_info *get_nand_dev_by_index(int dev);
+ 
++/* Write the default read-retry level (H27UCG8T2ATR) before an OS starts */
++#if CONFIG_IS_ENABLED(NAND_HYNIX_H27UCG8T2ATR_READ_RETRY)
++void nand_hynix_rr_quiesce(void);
++#else
++static inline void nand_hynix_rr_quiesce(void) {}
++#endif
++
+ #endif /* _NAND_H_ */

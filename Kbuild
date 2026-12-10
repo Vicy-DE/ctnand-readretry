@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0
+obj-m := ctnand_rr.o
+ctnand_rr-y := ctnand_rr_main.o hynix_rr.o

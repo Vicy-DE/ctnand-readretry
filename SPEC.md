@@ -1,0 +1,325 @@
+# SPEC — Read-retry for the SK Hynix H27UCG8T2ATR-BC
+
+The one reference for the Linux module `ctnand_rr.ko` and the U-Boot patch P6.
+Both run the same code for everything chip-specific: `hynix_rr.c` / `hynix_rr.h`
+(sequences as data, OTP table validation, retry accounting). Section numbers
+below are referred to from that code.
+
+Sources and abbreviations (paths relative to `cubietruck-handoff/`):
+
+| | Source |
+|---|---|
+| **V** | `repo/drivers/sunxi-nand-v12/lib/src/boot0/nfc_for_boot0.c` (Allwinner boot0, "mode 2, H27UCG8T2ATR") |
+| **VS** | `repo/drivers/sunxi-nand-v12/lib/src/boot0/nand_simple_for_boot0.c` |
+| **VT** | `repo/drivers/sunxi-nand-v12/lib/src/scan/nand_id.c` |
+| **R** | Boris Brezillon, "[RFC PATCH 2/2] mtd: nand: add hynix specific initializer", 2014-02-24, <https://lists.openwall.net/linux-kernel/2014/02/24/621>; line numbers are those of the new file `nand_hynix.c` in that patch |
+| **L** | `kernel/linux-6.12/drivers/mtd/nand/raw/` (the functions cited are identical in 6.12.121 and 6.18.38: checked against kernel.org) |
+| **U** | `u-boot-2023.01/drivers/mtd/nand/raw/` |
+
+The main bus listing in this document can be regenerated from the code with
+`make user && build-user/print_sequences` (pass a saved `otp_raw` blob to see
+the real level values).
+
+---
+
+## 1. Chip, table geometry, registers
+
+| Item | Value | Source |
+|---|---|---|
+| ID | `ad de 94 da 74 c4` | L `nand_ids.c:53-56` (`H27UCG8T2ATR-BC 64G 3.3V 8-bit`, `NAND_NEED_SCRAMBLING`, 8 KiB page, 2 MiB block, 640 B OOB, 40 bit/1 KiB); VT:266 (`ad de 94 da 74`); R `initializers[]` |
+| Vendor read-retry type | `0x020708`: mode 2, 7 retry cycles, 8 registers | VT:266; decoded at V:1182-1184 |
+| Levels | 8: level 0 = default, 1..7 = retry | V:1088 (`retry_count` 0..7), V:1128; R:114 (`read_retries = 8`) |
+| Registers, in write order | `CC BF AA AB CD AD AE AF` | V:1220-1230; R:20 |
+
+Binding conditions (both implementations): first 6 ID bytes equal, model name
+starts with `H27UCG8T2ATR`, `NAND_NEED_SCRAMBLING` set, 8 KiB / 640 B / 2 MiB
+geometry, no read-retry hook already installed. Linux additionally: one target,
+on-host ECC, no continuous reads, controller driver `sunxi_nand`, `exec_op`
+present.
+
+## 2. Bus primitives and the complete opcode list
+
+Notation: `CMD xx` = command latch cycle, `ADDR xx` = one address cycle,
+`DOUT xx` = one data byte host→chip, `DIN n` = n bytes chip→host,
+`WAIT` = wait for R/B# ready. Every address cycle in this document is
+**one** cycle (V uses one: V:850, V:966, V:974). See §10 for R's two cycles.
+
+Opcodes this code can send, and nothing else (`hynix_rr_op_allowed()`;
+`hynix_rr_exec()` refuses everything else before it reaches a controller):
+
+| Opcode | Use | Meaning (from the sources; Hynix does not publish it) |
+|---|---|---|
+| `FFh` | reset, OTP exit, start of a restore | standard RESET |
+| `36h` | start of a parameter frame | Hynix "set parameter" (L `nand_hynix.c:14`) |
+| `16h` | end of a parameter frame | Hynix "apply parameters" (L `nand_hynix.c:15`) |
+| `17h`, `04h`, `19h` | OTP entry | vendor/RFC sequence, no public name |
+| `00h` + 5 address cycles + `30h` | page read of row `0x200` only | standard READ PAGE |
+| `38h` | OTP exit | vendor/RFC sequence |
+| `37h` | register read-back, only with `readback=1` (§7) | Hynix "get parameter" (V:797) |
+
+**No program or erase command is ever sent**: not `80h`, `81h`, `85h`, `10h`,
+`11h`, `15h`, `1Ah`, `60h`, `D0h`, `D1h`. The writes in this specification go
+to volatile parameter registers, never to flash cells.
+
+Commands added by the platform's NAND core, not by this code:
+- Linux, only when the board has no R/B# line (`allwinner,rb` absent): every
+  WAIT becomes `70h` + status reads + `00h` (L `nand_base.c:654-700`,
+  `nand_soft_waitrdy()`). The Cubietruck DT overlay sets `allwinner,rb = <0>`,
+  so this does not happen there.
+- U-Boot, only without R/B#: after a reset, `70h` + status reads
+  (U `nand_base.c:778-788`).
+
+## 3. Reading the OTP table
+
+### 3.1 Entry and transfer
+
+| # | Bus cycles | Vendor | RFC |
+|---|---|---|---|
+| 1 | `CMD FF`, `WAIT` | V:956-960 | R:71 |
+| 2 | `CMD 36`, `ADDR FF`, `DOUT 40` | V:962-970 (mode-2 values V:937-943) | R:72-73 |
+| 3 | `ADDR CC` | V:972-978 | R:74 |
+| 4 | `DOUT 4D` | V:980-986 | R:75 |
+| 5 | `CMD 16` | V:988-992 | R:76 |
+| 6 | `CMD 17` | V:993-996 | R:77 |
+| 7 | `CMD 04` | V:997-1000 | R:78 |
+| 8 | `CMD 19` | V:1001-1004 | R:79 |
+| 9 | `CMD 00`, `ADDR 00 00 00 02 00`, `CMD 30`, `WAIT`, `DIN 2` (header) | V:1006-1029 | R:80-82 |
+| 10 | `DIN 1024` (8 copies) | V:1036-1040 | R:85 |
+
+Step 9 is a normal READ PAGE of row `0x200` (column 0, three row cycles). If
+the chip did not enter OTP mode it reads array page 0x200 (block 2, page 0,
+in the SPL area): a read, harmless, and the header check of §4 then fails.
+
+### 3.2 Exit (always sent)
+
+| # | Bus cycles | Vendor | RFC |
+|---|---|---|---|
+| 11 | `CMD FF`, `WAIT` | V:1065-1069 | R:101 |
+| 12 | `CMD 38`, `WAIT` | V:1071-1075 | R:102 |
+
+Both steps are sent after every OTP read, also when a step of §3.1 failed
+(each exit step even if the other failed). R returns early without them when
+the header is wrong (R:83-84); this specification does not.
+
+### 3.3 Attempts
+
+Up to 5 OTP reads until the table validates (V:1279-1285). A bus error
+(timeout, controller error) ends the procedure at once, after the exit
+sequence; no further attempt. After a valid table, level 0 is written (§5.1).
+
+## 4. Table layout and validation
+
+Layout (V:1031, V:1042-1054, V:1128; R:83-91, R:36):
+
+```
+header   2 bytes: 08 08          (number of levels, number of registers)
+copy j   bytes 128*j .. 128*j+127 of the 1024-byte block, j = 0..7:
+           value[0..63]          value[8*L + r] = level L, register r (§1 order)
+           inverse[0..63]        inverse[i] = ~value[i]
+```
+
+Validation rule (`hynix_rr_parse()`), in this order:
+
+1. Header must be `08 08`. (V:1031-1034; R:83)
+2. Copy j is **intact** iff `value[i] XOR inverse[i] == FFh` for all 64 bytes.
+   For bytes this is the same as V's `value + inverse == FFh` (V:1049).
+3. At least **two** copies must be intact. (V takes the first intact copy,
+   V:1055-1058.)
+4. All intact copies must be byte-identical.
+5. The table must not be flat: at least one level differs from level 0.
+6. The table used is the lowest intact copy.
+
+Why stricter than V: the OTP is read without ECC. A single copy can pass rule 2
+with a wrong value if a value bit and the same bit of its inverse flip together;
+the parser test (`test/test_otp_parse.c`) finds such cases among random errors.
+A wrong level 0 would shift the thresholds of every normal read. Rules 3-4 make
+an undetected wrong table need two identical double errors. Rule 5 catches
+e.g. all-zero values with all-FF inverses. R uses `(value | inverse) == FFh`,
+requires all 8 copies to pass and uses copy 0 (R:88-111); its OR test accepts
+pairs that are not inverses (e.g. `F0/FF`).
+
+Any failure: read-retry is **not** enabled, nothing more is written (§8).
+
+## 5. Levels
+
+Level L (0..7) = row L of the table, written to the 8 registers in §1 order,
+**one parameter frame per register** (V `_vender_set_param()` V:845-884,
+called from `NFC_ReadRetry()` V:1125-1147):
+
+```
+for r in CC BF AA AB CD AD AE AF:
+    CMD 36, ADDR r, DOUT value[8*L + index(r)]      V:849-856
+    CMD 16                                          V:867-882
+```
+
+No reset and nothing else follows: in V, `cmd_done0` and `cmd_done1` are `FFh`
+as the "not used" marker (V:842-843, tested at V:886 and V:902), not a reset
+command. R and mainline's 1x-nm code use one frame for all eight registers
+(`36h`, 8 × (address, data), `16h`: R:40-47; L `nand_hynix.c:107-139`); R also
+reads status afterwards (R:49). Both forms are plausible for the chip; this
+specification uses V's, which is what boot0 ran on these boards.
+
+### 5.1 Who steps the levels
+
+The NAND core of both Linux and U-Boot: on a page with an uncorrectable ECC
+step it calls `setup_read_retry(1)`, re-reads, and so on up to
+`read_retries - 1` = 7; after the page (recovered or not) it calls
+`setup_read_retry(0)` (L `nand_base.c:3683-3716`, U `nand_base.c:2437-2470`).
+Each page starts at level 0.
+
+V's boot0 differs: the level is sticky per chip and the next failing page
+starts at the last good level, wrapping modulo 8 (VS:183-224). Not used here.
+
+Directly after a valid OTP read, level 0 is written (V: `NFC_GetDefaultParam()`
+then `NFC_SetDefaultParam()` with row 0, VS:366-367, V:1306-1327). This also
+overwrites `CCh = 4Dh` from step 2 of §3.1.
+
+### 5.2 Restoring the defaults
+
+"Restore" = `CMD FF`, `WAIT`, then level 0 as above
+(`hynix_rr_restore_defaults()`). The reset first ends a parameter frame that an
+aborted write may have left open; without it the first register of the restore
+would be lost (found by the model test).
+
+| When | Linux module | U-Boot P6 |
+|---|---|---|
+| core aborts a retry (read error or failed write at a level ≠ 0) | work item restores as soon as the core releases the chip | core patched: `nand_do_read_ops()` returns to level 0 on every exit |
+| unload | yes | — |
+| reboot, halt, power-off, kexec | reboot notifier (priority 1, before MTD's own) | — |
+| before the kernel starts | — | `board_quiesce_devices()` |
+| panic, `emergency_restart()`, sysrq-b | **no** (§5.3) | — |
+
+V restores before leaving boot0 (VS:443-448).
+
+### 5.3 Why not on panic
+
+Not feasible safely: the restore needs `chip->lock` and the controller lock
+(another CPU may hold them, stopped mid-transfer), and sunxi's `exec_op` sleeps
+(`readl_poll_timeout()`, completions); panic notifiers run in atomic context.
+A panic leaves the chip at a non-default level only if it hits during a retry
+sequence (microseconds to milliseconds) or within the short stale window after
+an aborted read. The next U-Boot with P6 writes level 0 again during NAND
+detection, but the boot ROM and SPL read before that. A power cycle always
+restores the power-on values.
+
+## 6. Accounting (Linux debugfs `stats`)
+
+The module observes each ECC page or subpage read (wrapping
+`chip->ecc.read_page` / `read_subpage` without changing data or return
+values) and each `setup_read_retry()` call. A sequence starts when the core
+sets level 1.
+
+| Counter | Meaning |
+|---|---|
+| `sequences` | pages that entered read-retry |
+| `attempts` | reads at a retry level inside a sequence |
+| `recovered`, `recovered_at 1..7` | sequences ended by a read without ECC failure, by level |
+| `exhausted` | ECC failure at level 7 (the page is returned as `-EBADMSG`) |
+| `io_aborts` | read error inside a sequence (the core stops at that level) |
+| `set_errors`, `set_aborts` | failed register writes; those that ended a sequence |
+| `stale_reads`, `stale_restores` | reads while left at a non-default level; restores by the module |
+| `out_of_order` | core steps other than 0,1,…,7,0 (expected 0) |
+
+Invariant (tested): `sequences = recovered + exhausted + io_aborts + set_aborts`
+when no sequence is open.
+
+## 7. Register read-back (diagnostic, optional)
+
+`CMD 37`, `ADDR r`, `DIN 1` per register (V `_vender_get_param()` V:806-827;
+used by V for modes 0/1, and in commented-out debug code for mode 2,
+V:1130-1169). Sent only with the module parameter `readback=1`: before the OTP
+read, after writing level 0 (a mismatch refuses enabling), and on reading
+debugfs `regs`. Not part of the U-Boot patch.
+
+## 8. Failure behaviour
+
+- Identity or precondition check fails: nothing is sent to the chip.
+- Controller rejects an operation type in `exec_op(check_only)` (Linux): nothing
+  is sent.
+- OTP table invalid after 5 attempts, or a bus error: read-retry is not enabled,
+  loudly logged (Linux: header, intact-copy mask, first bad byte per copy, hex
+  dump of copy 0; debugfs `otp_raw` holds the raw 1026 bytes). No level is
+  written. Residue: step 2 of §3.1 wrote `FFh = 40h` and `CCh = 4Dh`. Whether
+  `FFh`/`38h` returns these registers to their previous values is not
+  documented; a power cycle does. The NAND keeps working without read-retry.
+
+## 9. Mapping to the controllers
+
+### 9.1 Linux, `sunxi_nfc_exec_op()`
+
+Each operation of the tables above is one `nand_operation`; the core's parser
+(L `nand_base.c:2515`, best-match since L:2477) matches it against sunxi's
+patterns (L `sunxi_nand.c:1867-1895`) and `sunxi_nfc_exec_subop()` (L:1764-1858)
+encodes one NFC command:
+
+| Operation | `nand_op_instr`s | sunxi pattern | NFC_REG_CMD |
+|---|---|---|---|
+| `CMD c` | CMD | 1 | CMD1 |
+| `CMD c, WAIT` | CMD, WAIT_RDY | 1 (no-R/B: CMD, then soft wait) | CMD1 + WAIT |
+| `CMD 36, ADDR a, DOUT d` | CMD, ADDR(1), DATA_OUT(1) | 2 | CMD1 + ADR(1) + DATA + DIR |
+| `ADDR a` | ADDR(1) | 1 | ADR(1) |
+| `DOUT d` | DATA_OUT(1) | 2 | DATA + DIR |
+| `CMD 37, ADDR a, DIN 1` | CMD, ADDR(1), DATA_IN(1) | 1 | CMD1 + ADR(1) + DATA |
+| reset | `nand_reset_op()` | 1 | CMD1 + WAIT |
+| READ PAGE | `nand_read_page_op()` | 1 | CMD1 + ADR(5) + CMD2(30h) + WAIT + DATA |
+| `DIN 1024` | `nand_read_data_op()` | 1 | DATA |
+
+Every sequence is supported by both the R/B# and the no-R/B# parser. Data
+patterns allow 1024 bytes; the 1024-byte transfer fits exactly.
+
+**Trap, avoided by construction:** `sunxi_nfc_exec_subop()` puts the first
+command instruction it meets into CMD1, which the controller sends *before*
+the address. An operation `[ADDR, DATA_OUT, CMD]` therefore reaches the chip
+as command, address, data. The OTP entry's `ADDR CC`, `DOUT 4D`, `CMD 16` are
+three separate operations here (as in V). Demonstrated in the QEMU test
+(`simsunxi trapdemo=1`: the chip sees `16h` first).
+
+Before sending anything, the module asks `exec_op(..., check_only=true)` for
+every operation type it can send and refuses if one is rejected.
+
+### 9.2 U-Boot, legacy `cmd_ctrl`
+
+`CMD` and `ADDR` cycles go through `chip->cmd_ctrl()` with exactly one cycle
+each and a flush (`NAND_CMD_NONE`); data through `write_buf()`/`read_buf()`;
+reset and READ PAGE through `nand_reset_op()`/`nand_read_page_op()`
+(`cmdfunc` = `nand_command_lp()`, U `nand_base.c:723-823`). Not used for
+`36h`/address: `nand_command_lp()` sends two column cycles, and called with
+`NAND_CMD_NONE` it latches `FFh` on sunxi (U `sunxi_nand.c:600-601`).
+
+Bug fixed by P6: U `sunxi_nfc_cmd_ctrl()` (U `sunxi_nand.c:571-580`) tests `cmd_cycles--`
+twice; for an address-only flush (zero command cycles) the second test sees
+−1 and sends a stale CMD2. The OTP entry's step 3 is such a flush. Without
+the fix the chip receives `00h` inside the parameter frame (shown by
+`test/test_uboot_glue.c`).
+
+## 10. Vendor, RFC and mainline compared
+
+| | V (boot0, mode 2) | R (RFC 2014) | mainline 1x-nm (L `nand_hynix.c`) | this spec |
+|---|---|---|---|---|
+| chip | H27UCG8T2ATR (VT:266) | ID `ad de 94 da 74 c4` | JEDEC ID, `id[5]>>4 == 4` (L:371-405) | ID + model |
+| registers | `CC BF AA AB CD AD AE AF` | same | same (1x-nm list) | same |
+| OTP entry | FF; 36 FF=40, CC=4D; 16; 17 04 19 | same, but **2 address cycles** each (`FF 00`, `CC 00`: legacy `cmdfunc`) | FF; 36 38=52; 16; 17 04 19 | V |
+| OTP page | 0x200, 2 + 1024 bytes | same | 0x21f/0x200, 784/528 bytes | V |
+| validation | header 08 08; first copy with v+inv=FF | header; all 8 copies pass `(v\|inv)==FF`; copy 0 | majority of 8 copies | §4 |
+| OTP exit | FF; 38 | FF; 38 | FF; 36 38=00 16; dummy read page 0 | V |
+| level write | per register 36/a/d/16 | one frame, regs sent as 2 address cycles `r r`, then status | one frame | V |
+| levels | 8 (sticky stepping) | 8 | from OTP | 8, core stepping |
+
+V and R agree on every command byte, the register list, the OTP page, the
+header, the layout and the exit. They differ in address cycle count (R's are
+an artefact of the legacy `cmdfunc`; with two cycles `FF 00` the RFC can only
+have worked if the chip takes the first address cycle), in the validation rule
+and in the framing of level writes. Mainline's 1x-nm sequence is a different
+chip generation and is not used.
+
+## 11. What only the bench can show
+
+- That the chip accepts the sequence: the header reads `08 08` and the copies
+  validate.
+- Whether `37h` read-back works on this chip, and whether the power-on register
+  values equal level 0 of the table.
+- That level writes take effect (fewer errors on aged pages at some level,
+  or a different bit-error count on a known page).
+- Whether `FFh` resets the parameter registers; whether they survive a warm
+  reset (03-uboot-design T17).
+- Real ECC behaviour: which levels recover which pages, and the time cost.

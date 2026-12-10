@@ -1,0 +1,115 @@
+# BENCH-TEST — ctnand_rr on a Cubietruck
+
+Short, safe order: read the table, read known-good pages at each level, then
+enable. Stop at the first unexpected result, save the evidence, power-cycle.
+
+Safety facts (SPEC §2, §8): the module never sends a program or erase command.
+It writes volatile chip registers only; a power cycle restores their power-on
+values. Nothing is sent before every identity check has passed.
+
+## 0. Preconditions
+
+- Board boots from SD, USB or FEL, **not** from this NAND; serial console
+  attached; power can be cut (ESP32 rig).
+- Kernel with mainline `sunxi_nand` bound to the chip: `dmesg | grep -i nand`
+  shows `Hynix H27UCG8T2ATR-BC 64G 3.3V 8-bit`. DT: `allwinner,rb = <0>`,
+  `nand-ecc-strength = <40>`, `nand-ecc-step-size = <1024>`.
+- No UBI attached and nothing mounted from the NAND (`cat /proc/mtd`,
+  `ls /sys/class/ubi`).
+- `ctnand_rr.ko` for the running kernel (`modinfo` vermagic matches
+  `uname -r`), `mtd-utils` (`nanddump`), debugfs mounted at
+  `/sys/kernel/debug`.
+- Review what will be sent: `make user && build-user/print_sequences`.
+- Known-good pages: a region **written with the mainline driver** (for example
+  a U-Boot copy written with mainline ECC). Pages written by the BSP driver do
+  not decode with mainline ECC and are useless here. If there is none, writing
+  a test pattern to one spare block with `nandwrite` is a separate decision,
+  outside this module.
+
+Below: `D=/sys/kernel/debug/ctnand_rr`, `M=/dev/mtdN` = partition with the
+known-good region, `OFF`/`LEN` = that region (page aligned, e.g. 1 MiB).
+
+## 1. probe_only: read and validate the table
+
+```sh
+insmod ctnand_rr.ko probe_only=1 readback=1 mtd=N
+dmesg | grep ctnand_rr
+cat $D/state $D/table
+cp $D/otp_raw /root/otp_raw.bin && build-user/print_sequences /root/otp_raw.bin
+```
+
+Expected: `OTP table valid (attempt 1, intact copies ff, using copy 0)`, eight
+table rows, `registers before … after …`, `probe_only: level 0 written`;
+`state` shows `mode probe_only`.
+
+STOP if: `REFUSED` (keep `dmesg`, `state`, `otp_raw.bin`; power-cycle);
+attempts > 1 or intact copies ≠ `ff` (note it; continue only with ≥ 6 intact
+copies); `regs before` differs from level 0 of the table (the chip's power-on
+thresholds are not row 0: discuss before going on). If `regs` reads back
+nothing sensible, 37h may be unsupported: reload without `readback=1`.
+
+## 2. Baseline at level 0
+
+```sh
+cat /sys/class/mtd/mtdN/ecc_failures /sys/class/mtd/mtdN/corrected_bits
+nanddump -s $OFF -l $LEN -f /root/L0.bin $M   # prints ECC corrected/failed
+```
+
+Expected: no ECC failure in the region.
+
+## 3. Read the same pages at each level
+
+```sh
+for L in 1 2 3 4 5 6 7; do
+	echo $L > $D/force_level
+	cat $D/regs                       # "(level L)"
+	nanddump -s $OFF -l $LEN -f /root/L$L.bin $M
+	cmp /root/L0.bin /root/L$L.bin && echo "L$L data identical"
+done
+echo 0 > $D/force_level; cat $D/regs     # "(level 0)"
+nanddump -s $OFF -l $LEN -f /root/L0b.bin $M && cmp /root/L0.bin /root/L0b.bin
+```
+
+Expected: the corrected-bit count changes from level to level (proof that the
+writes act); levels without ECC failures return identical data; after
+`force_level 0` the counts are back at the baseline. Failures at the outer
+levels on fresh data are possible and only noted.
+
+STOP if: identical counts at every level (writes without effect); data
+differs at a level without ECC failure; level 0 after restore worse than the
+baseline (power-cycle).
+
+## 4. Restore paths
+
+```sh
+echo 5 > $D/force_level; rmmod ctnand_rr    # dmesg: "level 0 restored"
+insmod ctnand_rr.ko probe_only=1 mtd=N; echo 7 > $D/force_level; reboot
+```
+
+Expected: unload restores; the reboot notifier restores and the board comes
+back through the NAND SPL/U-Boot (if it boots from NAND). Optional, with the
+power switch at hand: same with `echo b > /proc/sysrq-trigger` instead of
+`reboot` (no notifier) shows whether the registers survive a warm reset
+(03-uboot-design T17).
+
+## 5. Enable
+
+```sh
+insmod ctnand_rr.ko mtd=N
+nanddump -s $OFF -l $LEN -f /root/E.bin $M && cmp /root/L0.bin /root/E.bin
+cat $D/stats
+```
+
+Expected: `read-retry enabled`; data unchanged; `sequences 0` on good pages.
+Then read aged data (a whole old partition) with and without the module and
+compare `ecc_failures`: with the module it must not be higher;
+`recovered_at` shows which levels helped. `out_of_order`, `set_errors` and
+`io_aborts` must stay 0.
+
+## 6. U-Boot P6
+
+`CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY` defaults to y with
+`CONFIG_NAND_SUNXI` once P6 is applied. Expected on the
+console: `nand: H27UCG8T2ATR read-retry enabled (OTP copy 0, intact ff)`;
+before the kernel, if retries happened, `read-retry was needed for N page
+reads`. Then T17 of 03-uboot-design.

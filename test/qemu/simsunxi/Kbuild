@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-2.0
+# TEST ONLY. Built by test/qemu/run-rr-test.sh from a flat copy of
+# simsunxi_main.c, ../../hynix_model.[ch], ../../sunxi_nfc_model.[ch] and
+# ../../../hynix_rr.[ch].
+obj-m := simsunxi.o
+simsunxi-y := simsunxi_main.o hynix_model.o sunxi_nfc_model.o hynix_rr.o

@@ -1,0 +1,71 @@
+#!/bin/bash
+# Apply P6 to a copy of u-boot-2023.01 (no fuzz) and build Cubietruck_defconfig
+# (which has CONFIG_NAND_SUNXI=y in this tree, so the option defaults to y)
+# three times: unchanged defconfig, option forced on, option off. Reports
+# compiler warnings in the touched files and checks the symbols in u-boot.
+#
+# Usage: uboot/build-check.sh [UBOOT_TREE]     (WORK defaults to $TMPDIR)
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+TREE=${1:-$(cd "$HERE/../../.." && pwd)/u-boot-2023.01}
+WORK=${WORK:-${TMPDIR:-/tmp}/ctnand_rr-uboot-build}
+PATCH=$HERE/P6-hynix-h27ucg8t2atr-read-retry.patch
+CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+JOBS=${JOBS:-$(nproc)}
+TOUCHED='hynix_rr|nand_hynix|nand_base|sunxi_nand|board/sunxi/board|nand\.h|rawnand\.h'
+
+rm -rf "$WORK"
+mkdir -p "$WORK"
+echo "== copy $TREE"
+cp -a "$TREE" "$WORK/src"
+cd "$WORK/src"
+echo "== apply $(basename "$PATCH") (fuzz 0)"
+patch -p1 -F0 --no-backup-if-mismatch <"$PATCH"
+make -s mrproper
+
+rc=0
+build() { # tag enable(y/n)
+	local o=$WORK/out-$1 log=$WORK/build-$1.log
+	make -s O="$o" Cubietruck_defconfig
+	[ "$2" = - ] || sed -i '/CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY/d' "$o/.config"
+	if [ "$2" = - ]; then
+		:
+	elif [ "$2" = y ]; then
+		echo "CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY=y" >>"$o/.config"
+	else
+		echo "# CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY is not set" >>"$o/.config"
+	fi
+	make -s O="$o" olddefconfig
+	grep -E '^CONFIG_(NAND_SUNXI|MTD_RAW_NAND|NAND_HYNIX_H27UCG8T2ATR_READ_RETRY)=' "$o/.config" | sed 's/^/   /'
+	echo "== build $1 (log $log)"
+	set +e
+	make O="$o" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" >"$log" 2>&1
+	local mrc=$?
+	set -e
+	echo "   make exit $mrc"
+	echo "   warnings in touched files: $(grep -E 'warning:' "$log" | grep -cE "$TOUCHED" || true)"
+	grep -E 'warning:|error:' "$log" | grep -E "$TOUCHED" | sed 's/^/   /' || true
+	echo "   warnings, whole build: $(grep -c 'warning:' "$log" || true)"
+	if [ -f "$o/u-boot" ]; then
+		ls -l "$o/u-boot.bin" "$o/spl/u-boot-spl.bin" 2>/dev/null | sed 's/^/   /'
+		"${CROSS_COMPILE}nm" "$o/u-boot" | grep -E ' (nand_hynix_h27ucg8t2atr_rr_init|nand_hynix_rr_quiesce|board_quiesce_devices|hynix_rr_init_chip)$' | sed 's/^/   /' || true
+	else
+		echo "   no u-boot ELF"; rc=1
+	fi
+	if [ $mrc != 0 ]; then
+		echo "   last errors:"; grep -E 'error|Error|No module' "$log" | tail -8 | sed 's/^/   /'
+		# binman needs pylibfdt (swig); everything before it must have built
+		if [ -f "$o/u-boot.bin" ] && [ -f "$o/spl/u-boot-spl.bin" ] &&
+		   grep -qE "No module named 'libfdt'|from 'libfdt'" "$log"; then
+			echo "   NOTE: only the final binman image failed (no pylibfdt on this host)"
+		else
+			rc=1
+		fi
+	fi
+}
+build default -
+build rr y
+build norr n
+echo "result: $([ $rc = 0 ] && echo PASS || echo FAIL)"
+exit $rc
