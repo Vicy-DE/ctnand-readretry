@@ -96,6 +96,7 @@ static void core_scenarios(void)
 	const unsigned int otp_ops = hynix_rr_otp_entry_nops +
 				     hynix_rr_otp_exit_nops;
 	static struct rig r;
+	struct hynix_rr_state st;
 	u8 regs[HYNIX_RR_REGS];
 	unsigned int k, from;
 	int ret;
@@ -151,6 +152,22 @@ static void core_scenarios(void)
 	printf("-- write returned %d\n", ret);
 	ret = hynix_rr_restore_defaults(&r.io, &r.table);
 	end_scenario(&r.chip, from, ret);
+
+	/*
+	 * Added with the fix for the core's next level write after a failed
+	 * one: without the leading FFh the open frame of the failed write
+	 * (36h, address, data, no 16h) would swallow the first register.
+	 * No other scenario changed when this one was added.
+	 */
+	printf("== core: setup_read_retry(2) fails at its operation 4, then setup_read_retry(1) (SPEC 5.1, 5.2)\n");
+	hynix_rr_state_init(&st);
+	r.fail_exec_at = r.exec_calls + 3;
+	from = r.chip.ncycles;
+	ret = hynix_rr_setup_read_retry(&r.io, &r.table, &st, 2);
+	printf("-- setup_read_retry(2) returned %d\n", ret);
+	ret = hynix_rr_setup_read_retry(&r.io, &r.table, &st, 1);
+	end_scenario(&r.chip, from, ret);
+	hynix_rr_restore_defaults(&r.io, &r.table);
 
 	printf("== core: register read-back (SPEC 7)\n");
 	from = r.chip.ncycles;

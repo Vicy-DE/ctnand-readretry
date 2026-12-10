@@ -637,16 +637,21 @@ static void test_skip_same_level(void)
 	/* after a failed write the level is unknown: always written */
 	rig_init(&r, 0x74);
 	enable(&r);
-	r.fail_exec_at = r.exec_calls + 4;	/* third register's 36h frame */
+	r.fail_exec_at = r.exec_calls + 5;	/* 16h of the third register */
 	r.fail_exec_err = -EIO;
 	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 3);
 	CHECK(ret == -EIO && r.st.level == HYNIX_RR_LEVEL_UNKNOWN,
 	      "skip: failed write makes the level unknown");
 	calls = r.exec_calls;
 	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 3);
-	CHECK(ret == 0 && r.exec_calls - calls == HYNIX_RR_SET_LEVEL_OPS &&
+	CHECK(ret == 0 && r.exec_calls - calls == 1 + HYNIX_RR_SET_LEVEL_OPS &&
 	      hm_level(&r.chip, &r.table) == 3 && r.st.st.set_skipped == 0,
-	      "skip: level written when the level is unknown");
+	      "skip: unknown level: FFh, then the level in full (%u ops)",
+	      r.exec_calls - calls);
+	CHECK(r.chip.violations == 0,
+	      "skip: FFh closed the frame the failed write left open (%s)",
+	      r.chip.last_violation);
+	CHECK(r.st.level == 3 && !r.st.stale, "skip: level known again");
 	calls = r.exec_calls;
 	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 3);
 	CHECK(ret == 0 && r.exec_calls == calls && r.st.st.set_skipped == 1 &&

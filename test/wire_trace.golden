@@ -929,6 +929,51 @@ O 6d
 C 16
 -- 41 cycles, return 0, violations 0, program/erase 0
 
+== core: setup_read_retry(2) fails at its operation 4, then setup_read_retry(1) (SPEC 5.1, 5.2)
+-- setup_read_retry(2) returned -110
+C 36
+A cc
+O 54
+C 16
+C 36
+A bf
+O 55
+C ff
+W
+C 36
+A cc
+O 56
+C 16
+C 36
+A bf
+O 58
+C 16
+C 36
+A aa
+O 5a
+C 16
+C 36
+A ab
+O 5c
+C 16
+C 36
+A cd
+O 5e
+C 16
+C 36
+A ad
+O 60
+C 16
+C 36
+A ae
+O 62
+C 16
+C 36
+A af
+O 64
+C 16
+-- 41 cycles, return 0, violations 0, program/erase 0
+
 == core: register read-back (SPEC 7)
 C 37
 A cc

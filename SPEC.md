@@ -184,8 +184,15 @@ to hold (the last write of that level completed, nothing written since). The
 core's stepping 1, 2, …, 7, 0 never asks for the current level, so this does
 not change any sequence above; it only saves the write when a read error left
 the chip at level 1 and the next failing page starts before the restore of
-§5.2 has run. After a failed write the level counts as unknown and the next
-level is always written. Restores (§5.2) are never skipped.
+§5.2 has run. Restores (§5.2) are never skipped.
+
+After a failed register write the level counts as unknown, and the write may
+have stopped inside a parameter frame. The next level the core asks for is
+then written as `CMD FF`, `WAIT`, followed by the eight frames above: the
+reset rule of §5.2, applied to the core's own next write. This covers the
+core starting another retry before the module's restore has run (Linux) and
+the patched `nand_do_read_ops()` returning to level 0 after a failed write
+(U-Boot).
 
 Directly after a valid OTP read, level 0 is written (V: `NFC_GetDefaultParam()`
 then `NFC_SetDefaultParam()` with row 0, VS:366-367, V:1306-1327). This also

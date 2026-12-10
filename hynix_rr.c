@@ -82,7 +82,7 @@ const struct hynix_rr_op hynix_rr_otp_exit_ops[] = {
 
 const unsigned int hynix_rr_otp_exit_nops = ARRAY_LEN(hynix_rr_otp_exit_ops);
 
-/* SPEC §5.2: first operation of a restore */
+/* SPEC §5.2: first operation of a restore and of a write after a failed one */
 const struct hynix_rr_op hynix_rr_reset_op = {
 	.type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET,
 };
@@ -583,9 +583,14 @@ void hynix_rr_note_read(struct hynix_rr_state *s,
  * last write of that level completed and nothing was written since. The
  * core's own stepping (1, 2, .., 7, 0) never asks for the current level; this
  * only happens when a read error left the chip at level 1 and the next
- * failing page starts its sequence before the glue's restore ran. After a
- * failed write the level is unknown and nothing is skipped. Restores do not
- * come through here and are always written (SPEC §5.2).
+ * failing page starts its sequence before the glue's restore ran. Restores
+ * do not come through here and are always written (SPEC §5.2).
+ *
+ * After a failed write the level is unknown and the failed write may have
+ * left a parameter frame open (36h, address, data sent, 16h not). The next
+ * level, whichever the core asks for, is then written like a restore: FFh
+ * and wait first, so that the open frame cannot take the first register
+ * (SPEC §5.2), then all eight registers (SPEC §5).
  */
 int hynix_rr_setup_read_retry(const struct hynix_rr_io *io,
 			      const struct hynix_rr_table *t,
@@ -595,10 +600,14 @@ int hynix_rr_setup_read_retry(const struct hynix_rr_io *io,
 
 	if (level < 0 || level >= HYNIX_RR_LEVELS)
 		return -EINVAL;
-	if (s->level == level)
+	if (s->level == level) {
 		s->st.set_skipped++;
-	else
-		ret = hynix_rr_write_level(io, t, level);
+	} else {
+		if (s->level == HYNIX_RR_LEVEL_UNKNOWN)
+			ret = hynix_rr_exec(io, &hynix_rr_reset_op, NULL);
+		if (!ret)
+			ret = hynix_rr_write_level(io, t, level);
+	}
 	hynix_rr_note_set(s, level, !ret, HYNIX_RR_BY_CORE);
 	return ret;
 }
