@@ -1,6 +1,6 @@
-From ed16f6359007991f765bc985e77b6db97f61c0a8 Mon Sep 17 00:00:00 2001
+From 84a74d1b2318c9ed90167e86d3f73aa5c0fd63ef Mon Sep 17 00:00:00 2001
 From: Vicy-DE <maier_victor@web.de>
-Date: Thu, 10 Dec 2026 23:42:30 +0100
+Date: Thu, 10 Dec 2026 23:48:25 +0100
 Subject: [PATCH] mtd: rawnand: add read-retry for the SK Hynix H27UCG8T2ATR-BC
 
 The H27UCG8T2ATR-BC (ID ad de 94 da 74 c4, 8 GiB MLC, used on the
@@ -30,7 +30,7 @@ or erase command.
  board/sunxi/board.c                  |   8 +
  drivers/mtd/nand/raw/Kconfig         |  17 +
  drivers/mtd/nand/raw/Makefile        |   1 +
- drivers/mtd/nand/raw/hynix_rr.c      | 604 +++++++++++++++++++++++++++
+ drivers/mtd/nand/raw/hynix_rr.c      | 613 +++++++++++++++++++++++++++
  drivers/mtd/nand/raw/hynix_rr.h      | 249 +++++++++++
  drivers/mtd/nand/raw/nand_base.c     |   8 +
  drivers/mtd/nand/raw/nand_hynix.c    |   3 +
@@ -38,7 +38,7 @@ or erase command.
  drivers/mtd/nand/raw/sunxi_nand.c    |   8 +-
  include/linux/mtd/rawnand.h          |   2 +
  include/nand.h                       |   7 +
- 11 files changed, 1112 insertions(+), 2 deletions(-)
+ 11 files changed, 1121 insertions(+), 2 deletions(-)
  create mode 100644 drivers/mtd/nand/raw/hynix_rr.c
  create mode 100644 drivers/mtd/nand/raw/hynix_rr.h
  create mode 100644 drivers/mtd/nand/raw/nand_hynix_rr.c
@@ -101,10 +101,10 @@ index a398aa9..e804e21 100644
  
 diff --git a/drivers/mtd/nand/raw/hynix_rr.c b/drivers/mtd/nand/raw/hynix_rr.c
 new file mode 100644
-index 0000000..3a3a9a0
+index 0000000..0cf0636
 --- /dev/null
 +++ b/drivers/mtd/nand/raw/hynix_rr.c
-@@ -0,0 +1,604 @@
+@@ -0,0 +1,613 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Read-retry for the SK Hynix H27UCG8T2ATR-BC: portable core.
@@ -189,7 +189,7 @@ index 0000000..3a3a9a0
 +
 +const unsigned int hynix_rr_otp_exit_nops = ARRAY_LEN(hynix_rr_otp_exit_ops);
 +
-+/* SPEC §5.2: first operation of a restore */
++/* SPEC §5.2: first operation of a restore and of a write after a failed one */
 +const struct hynix_rr_op hynix_rr_reset_op = {
 +	.type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET,
 +};
@@ -690,9 +690,14 @@ index 0000000..3a3a9a0
 + * last write of that level completed and nothing was written since. The
 + * core's own stepping (1, 2, .., 7, 0) never asks for the current level; this
 + * only happens when a read error left the chip at level 1 and the next
-+ * failing page starts its sequence before the glue's restore ran. After a
-+ * failed write the level is unknown and nothing is skipped. Restores do not
-+ * come through here and are always written (SPEC §5.2).
++ * failing page starts its sequence before the glue's restore ran. Restores
++ * do not come through here and are always written (SPEC §5.2).
++ *
++ * After a failed write the level is unknown and the failed write may have
++ * left a parameter frame open (36h, address, data sent, 16h not). The next
++ * level, whichever the core asks for, is then written like a restore: FFh
++ * and wait first, so that the open frame cannot take the first register
++ * (SPEC §5.2), then all eight registers (SPEC §5).
 + */
 +int hynix_rr_setup_read_retry(const struct hynix_rr_io *io,
 +			      const struct hynix_rr_table *t,
@@ -702,10 +707,14 @@ index 0000000..3a3a9a0
 +
 +	if (level < 0 || level >= HYNIX_RR_LEVELS)
 +		return -EINVAL;
-+	if (s->level == level)
++	if (s->level == level) {
 +		s->st.set_skipped++;
-+	else
-+		ret = hynix_rr_write_level(io, t, level);
++	} else {
++		if (s->level == HYNIX_RR_LEVEL_UNKNOWN)
++			ret = hynix_rr_exec(io, &hynix_rr_reset_op, NULL);
++		if (!ret)
++			ret = hynix_rr_write_level(io, t, level);
++	}
 +	hynix_rr_note_set(s, level, !ret, HYNIX_RR_BY_CORE);
 +	return ret;
 +}
