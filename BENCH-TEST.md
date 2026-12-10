@@ -1,7 +1,12 @@
 # BENCH-TEST — ctnand_rr on a Cubietruck
 
-Short, safe order: read the table, read known-good pages at each level, then
-enable. Stop at the first unexpected result, save the evidence, power-cycle.
+**This procedure has not been run yet.** The module has only been tested
+against models (README "Status"); the first run of step 1 is the first time
+these commands reach a real chip.
+
+Short, safe order: read the table (`probe_only=1`, nothing installed), read
+known-good pages at each level, and only then enable. Stop at the first
+unexpected result, save the evidence, power-cycle. Do not skip step 1.
 
 Safety facts (SPEC §2, §8): the module never sends a program or erase command.
 It writes volatile chip registers only; a power cycle restores their power-on
@@ -19,7 +24,7 @@ values. Nothing is sent before every identity check has passed.
 - `ctnand_rr.ko` for the running kernel (`modinfo` vermagic matches
   `uname -r`), `mtd-utils` (`nanddump`), debugfs mounted at
   `/sys/kernel/debug`.
-- Review what will be sent: `make user && build-user/print_sequences`.
+- Review what will be sent: `make sequences` (on the build PC).
 - Known-good pages: a region **written with the mainline driver** (for example
   a U-Boot copy written with mainline ECC). Pages written by the BSP driver do
   not decode with mainline ECC and are useless here. If there is none, writing
@@ -35,8 +40,12 @@ known-good region, `OFF`/`LEN` = that region (page aligned, e.g. 1 MiB).
 insmod ctnand_rr.ko probe_only=1 readback=1 mtd=N
 dmesg | grep ctnand_rr
 cat $D/state $D/table
-cp $D/otp_raw /root/otp_raw.bin && build-user/print_sequences /root/otp_raw.bin
+cp $D/otp_raw /root/otp_raw.bin
 ```
+
+Copy `otp_raw.bin` to the build PC and run
+`build-user/print_sequences otp_raw.bin`: it validates the blob with the
+module's parser and prints the level writes with the real values.
 
 Expected: `OTP table valid (attempt 1, intact copies ff, using copy 0)`, eight
 table rows, `registers before … after …`, `probe_only: level 0 written`;
@@ -45,8 +54,10 @@ table rows, `registers before … after …`, `probe_only: level 0 written`;
 STOP if: `REFUSED` (keep `dmesg`, `state`, `otp_raw.bin`; power-cycle);
 attempts > 1 or intact copies ≠ `ff` (note it; continue only with ≥ 6 intact
 copies); `regs before` differs from level 0 of the table (the chip's power-on
-thresholds are not row 0: discuss before going on). If `regs` reads back
-nothing sensible, 37h may be unsupported: reload without `readback=1`.
+thresholds are not row 0: stop and think before going on). If the module
+refuses with `read-back after writing level 0 is …`, 37h may be unsupported
+on this chip, or the writes had no effect: power-cycle, reload without
+`readback=1`, and let step 3 decide which of the two it is.
 
 ## 2. Baseline at level 0
 
@@ -90,7 +101,7 @@ Expected: unload restores; the reboot notifier restores and the board comes
 back through the NAND SPL/U-Boot (if it boots from NAND). Optional, with the
 power switch at hand: same with `echo b > /proc/sysrq-trigger` instead of
 `reboot` (no notifier) shows whether the registers survive a warm reset
-(03-uboot-design T17).
+(SPEC §11).
 
 ## 5. Enable
 
@@ -103,13 +114,15 @@ cat $D/stats
 Expected: `read-retry enabled`; data unchanged; `sequences 0` on good pages.
 Then read aged data (a whole old partition) with and without the module and
 compare `ecc_failures`: with the module it must not be higher;
-`recovered_at` shows which levels helped. `out_of_order`, `set_errors` and
-`io_aborts` must stay 0.
+`recovered_at` shows which levels helped. `out_of_order`, `set_errors`,
+`set_skipped` and `io_aborts` must stay 0.
 
 ## 6. U-Boot P6
 
 `CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY` defaults to y with
 `CONFIG_NAND_SUNXI` once P6 is applied. Expected on the
 console: `nand: H27UCG8T2ATR read-retry enabled (OTP copy 0, intact ff)`;
-before the kernel, if retries happened, `read-retry was needed for N page
-reads`. Then T17 of 03-uboot-design.
+before the kernel, if retries happened, `nand: H27UCG8T2ATR read-retry was
+needed for N page reads (0 write errors)`. Do this only after steps 1-5 have
+passed with the Linux module: U-Boot has no `probe_only` mode and runs the
+sequence on every boot.

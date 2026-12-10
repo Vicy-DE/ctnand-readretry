@@ -1,4 +1,6 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
 # TEST ONLY: run ctnand_rr in a QEMU guest with the stock Debian
 # 6.12.121+deb13-armmp kernel, against simsunxi (simulated sunxi NAND
 # controller + Hynix bus model). Modules are only ever loaded inside QEMU.
@@ -7,13 +9,20 @@
 # ctnand/test/qemu (run its fetch-debs.sh / build-kdir.sh there first).
 # Everything is built in $WORK (default $TMPDIR/ctnand_rr-qemu).
 #
-# Usage: test/qemu/run-rr-test.sh
+# Besides the guest's own checks, the wire trace (every bus cycle the
+# simulated chip saw) must equal wire_trace.golden byte for byte.
+#
+# Usage: test/qemu/run-rr-test.sh      (or: make qemu-check)
+#   RIG            directory with the Debian kernel files (default:
+#                  ../../../test/qemu, i.e. ctnand/test/qemu)
+#   WORK           scratch directory (default: under $TMPDIR)
+#   UPDATE_GOLDEN  1 = rewrite wire_trace.golden (review the diff!)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 RRDIR=$(cd "$HERE/../.." && pwd)
 HANDOFF=$(cd "$RRDIR/../.." && pwd)
-RIG=$HANDOFF/ctnand/test/qemu
+RIG=${RIG:-$HANDOFF/ctnand/test/qemu}
 WORK=${WORK:-${TMPDIR:-/tmp}/ctnand_rr-qemu}
 KVER=6.12.121+deb13-armmp
 KDIR=$RIG/kdir/usr/src/linux-headers-$KVER

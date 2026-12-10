@@ -1,23 +1,29 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
 # Build ctnand_rr.ko against the Debian 6.12.121 armmp tree and the Armbian
 # 6.18.38 headers, each in a fresh copy of the sources (nothing is written
 # into this directory or into the kernel trees), once plain and once W=1.
 # Fails on any compiler or modpost warning, then checks vermagic and every
 # imported symbol CRC with the QEMU rig's modcheck.py.
 #
-# Usage: tools/build-kmod.sh            (BUILD_ROOT defaults to $TMPDIR)
+# Usage: tools/build-kmod.sh
+#   BUILD_ROOT  scratch directory (default: under $TMPDIR)
+#   HANDOFF     directory holding the kernel trees below (default: two levels
+#               up, the layout this project is developed in); K612, REF612,
+#               K618 and REF618 can also be set one by one
 set -euo pipefail
 
 SRC=$(cd "$(dirname "$0")/.." && pwd)
-HANDOFF=$(cd "$SRC/../.." && pwd)
+HANDOFF=${HANDOFF:-$(cd "$SRC/../.." && pwd)}
 BUILD_ROOT=${BUILD_ROOT:-${TMPDIR:-/tmp}/ctnand_rr-build}
 CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
 MODCHECK=$HANDOFF/ctnand/test/qemu/tools/modcheck.py
 
-K612=$HANDOFF/ctnand/test/qemu/kdir/usr/src/linux-headers-6.12.121+deb13-armmp
-REF612=$HANDOFF/ctnand/test/qemu/dl/linux-image-armmp/x/usr/lib/modules/6.12.121+deb13-armmp/kernel/drivers/mtd/nand/raw/sunxi_nand.ko.xz
-K618=$HANDOFF/armbian/x-268-headers/usr/src/linux-headers-6.18.38-current-sunxi
-REF618=$HANDOFF/armbian/x-268-image/lib/modules/6.18.38-current-sunxi/kernel/drivers/mtd/nand/raw/sunxi_nand.ko
+K612=${K612:-$HANDOFF/ctnand/test/qemu/kdir/usr/src/linux-headers-6.12.121+deb13-armmp}
+REF612=${REF612:-$HANDOFF/ctnand/test/qemu/dl/linux-image-armmp/x/usr/lib/modules/6.12.121+deb13-armmp/kernel/drivers/mtd/nand/raw/sunxi_nand.ko.xz}
+K618=${K618:-$HANDOFF/armbian/x-268-headers/usr/src/linux-headers-6.18.38-current-sunxi}
+REF618=${REF618:-$HANDOFF/armbian/x-268-image/lib/modules/6.18.38-current-sunxi/kernel/drivers/mtd/nand/raw/sunxi_nand.ko}
 
 rc=0
 build() { # tag kdir ref extra...

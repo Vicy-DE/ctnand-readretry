@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
 # /init of the ctnand_rr QEMU test (PID 1, busybox ash, Debian 6.12.121 armmp).
 # TEST ONLY. Loads simsunxi (simulated sunxi NAND controller + Hynix bus model)
 # and ctnand_rr in several configurations and checks the results through

@@ -1,69 +1,149 @@
 # ctnand_rr — read-retry for the SK Hynix H27UCG8T2ATR-BC
 
-Read-retry for the Cubietruck's 8 GB MLC NAND (ID `ad de 94 da 74 c4`), as an
-out-of-tree module for an unmodified Debian 13 armmp 6.12 kernel (also builds
-for Armbian 6.18) and as U-Boot 2023.01 patch P6. Both use the same core
-(`hynix_rr.c`). `SPEC.md` is the specification, `BENCH-TEST.md` the first
-hardware test.
+The Cubietruck's 8 GB MLC NAND (SK Hynix H27UCG8T2ATR-BC, ID
+`ad de 94 da 74 c4`) stores eight sets of read thresholds in an OTP page. When
+a page has more bit errors than the ECC can correct, re-reading it with
+another set often still succeeds ("read-retry"). Mainline Linux and U-Boot
+have the retry loop but not this chip's commands, so they give up after the
+first read.
 
-Status: builds without warnings for 6.12.121 and 6.18.38; userspace tests and
-a QEMU test with the real Debian kernel pass. **Never run on hardware.**
+This project adds the missing part twice, from one shared core:
 
-## Files
+- **`ctnand_rr.ko`**, an out-of-tree module for an *unmodified* distribution
+  kernel (Debian 13 armmp 6.12; also builds for Armbian 6.18). It attaches to
+  the chip after `sunxi_nand` has probed it and fills in the NAND core's
+  `setup_read_retry` hook.
+- **U-Boot patch P6** for U-Boot 2023.01, which does the same during NAND
+  detection and writes the default thresholds back before the kernel starts.
 
-| File | Purpose |
+`SPEC.md` is the specification: every command sequence with its source, line
+by line. `BENCH-TEST.md` is the procedure for the first run on hardware.
+
+## Status
+
+**Not yet run on hardware.** SK Hynix does not publish these commands; they
+were derived from Allwinner's boot0 source and a 2014 kernel RFC (SPEC,
+"Sources"). What has been done:
+
+| Check | Result |
+|---|---|
+| `make check`: parser, retry stepping, U-Boot glue, wire traces | 106 512 checks pass; 61 traced scenarios (2038 bus cycles) equal the golden file |
+| `make qemu-check`: the real module in the stock Debian 6.12.121 kernel on a simulated sunxi controller | 89 checks pass, no kernel warning; 3711 traced bus cycles equal the golden file |
+| `tools/build-kmod.sh`: module for 6.12.121 and 6.18.38, plain and `W=1` | 0 warnings; vermagic and all symbol CRCs match the Debian kernel |
+| `uboot/build-check.sh`: P6 on U-Boot 2023.01 | applies without fuzz; Cubietruck builds with the option default, on and off; 0 warnings in touched files |
+
+The simulated chip encodes this project's reading of the sources. It cannot
+show what the real chip does; SPEC §11 lists what the bench test must answer.
+
+Safety properties that hold by construction and are tested: nothing is sent
+unless the chip's identity and geometry match; the code can only emit the
+opcodes of SPEC §2, none of which programs or erases; a table that fails
+validation leaves the NAND working exactly as before.
+
+## Layout
+
+| Path | Purpose |
 |---|---|
 | `SPEC.md` | sequences, OTP table, validation, levels, restore; with sources |
-| `BENCH-TEST.md` | bench steps: probe_only, levels on known pages, enable |
-| `hynix_rr.c`, `hynix_rr.h` | portable core (Linux, U-Boot, tests): sequences as data, opcode allow-list, parser/validator, accounting |
-| `ctnand_rr_main.c` | Linux glue: binding, locking, exec_op, hooks, restore, debugfs |
-| `Kbuild`, `Makefile`, `dkms.conf` | module build; `make check` runs the userspace tests |
-| `tools/build-kmod.sh` | builds copies against the Debian 6.12.121 KDIR and the Armbian 6.18.38 headers (plain and W=1), checks warnings, exports, CRCs |
-| `tools/print_sequences.c` | prints every bus cycle the code can send |
-| `test/test_otp_parse.c` | unit test of table parsing and validation |
-| `test/test_retry_model.c` | sequences against a bus model; retry stepping through a transcription of the core's loop; probe failures; aborts |
-| `test/test_uboot_glue.c` | the U-Boot glue over transcriptions of U-Boot's `nand_command_lp()` and sunxi `cmd_ctrl` |
-| `test/hynix_model.[ch]`, `test/sunxi_nfc_model.[ch]` | bus model of the chip; NFC command word → bus cycles |
-| `test/qemu/` | test only: `simsunxi` (simulated sunxi controller with the Hynix model) and a QEMU run of the real module in the Debian 6.12.121 kernel |
-| `uboot/P6-hynix-h27ucg8t2atr-read-retry.patch` | the U-Boot patch (generated); `CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY` defaults to y with `NAND_SUNXI` |
-| `uboot/nand_hynix_rr.c`, `uboot/mkpatch.sh`, `uboot/build-check.sh` | U-Boot glue, patch generator, apply-and-build check |
+| `BENCH-TEST.md` | first hardware test: `probe_only`, levels on known pages, enable |
+| `hynix_rr.c`, `hynix_rr.h` | portable core (Linux, U-Boot, tests): identity, sequences as data, opcode allow-list, table parser and validator, level tracking and accounting. No I/O of its own |
+| `ctnand_rr_main.c` | Linux glue: binding, locking, `exec_op`, hooks, restore, debugfs |
+| `uboot/nand_hynix_rr.c` | U-Boot glue: the same operations on the legacy `cmd_ctrl` interface |
+| `uboot/P6-hynix-h27ucg8t2atr-read-retry.patch` | the U-Boot patch (generated by `uboot/mkpatch.sh`; `CONFIG_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY` defaults to y with `NAND_SUNXI`) |
+| `uboot/build-check.sh` | applies P6 to a copy of U-Boot 2023.01 and builds it |
+| `Kbuild`, `Makefile`, `dkms.conf` | module build; test entry points |
+| `tools/build-kmod.sh` | builds the module against both kernels, checks warnings, exports and CRCs |
+| `tools/print_sequences.c` | prints every bus cycle the code can send (`make sequences`) |
+| `test/test_otp_parse.c` | table parsing and validation, including a randomised comparison with the vendor's rule |
+| `test/test_retry_model.c` | sequences on a bus model of the chip; retry stepping through a transcription of the core's loop; probe failures; aborts |
+| `test/test_uboot_glue.c`, `test/uboot_env.[ch]`, `test/uboot_shim/` | the U-Boot glue on transcriptions of U-Boot's `nand_command_lp()` and sunxi `cmd_ctrl` |
+| `test/test_wire_trace.c`, `test/wire_trace.golden` | every bus cycle of 61 scenarios, compared with the recorded trace |
+| `test/hynix_model.[ch]`, `test/sunxi_nfc_model.[ch]` | strict bus model of the chip; NFC command word → bus cycles |
+| `test/qemu/` | `simsunxi` (simulated sunxi controller with the chip model), the guest's `/init`, the runner and its golden wire trace |
 
 ## Build and test
 
 ```sh
-make check                               # userspace tests (host gcc)
-tools/build-kmod.sh                      # module for 6.12.121 and 6.18.38
-test/qemu/run-rr-test.sh                 # module in QEMU (needs the ctnand/test/qemu downloads)
-uboot/mkpatch.sh && uboot/build-check.sh # regenerate P6, apply to a copy, build
-make KDIR=/lib/modules/$(uname -r)/build # on the target; or: dkms add . && dkms install ctnand_rr/0.1
+make check                     # all userspace tests (host gcc), a few seconds
+make qemu-check                # the module inside QEMU, see below
+make sequences                 # what the code can put on the bus
+tools/build-kmod.sh            # module for 6.12.121 and 6.18.38, with ABI check
+uboot/mkpatch.sh && uboot/build-check.sh   # regenerate P6, apply to a copy, build
 ```
+
+On the target (native build): `make KDIR=/lib/modules/$(uname -r)/build CROSS_COMPILE=`,
+or `dkms add . && dkms install ctnand_rr/0.1`.
+
+### QEMU test
+
+`make qemu-check` (= `test/qemu/run-rr-test.sh`) boots the stock Debian
+`6.12.121+deb13-armmp` kernel in `qemu-system-arm -M virt` with an initramfs
+holding `ctnand_rr.ko` and `simsunxi.ko`. `simsunxi` registers as the
+`sunxi_nand` platform driver, uses sunxi's operation parsers and command
+encoding verbatim, and feeds the resulting bus cycles to the chip model. The
+guest loads the module in every mode (probe_only, enabled, six OTP variants,
+wrong chip, late chip, no R/B# line, reboot) and checks it through debugfs.
+Kernel modules are only ever loaded inside the guest.
+
+Needed on the host: `qemu-system-arm`, an `arm-linux-gnueabihf-` cross
+compiler, `fakeroot`, `cpio`, and in `$RIG` (default `../test/qemu`, the
+project's power-cut test rig) the Debian packages unpacked by that rig's
+`fetch-debs.sh` and `build-kdir.sh`: the kernel image, its headers prepared
+for module builds, and a static busybox. `tools/build-kmod.sh` uses the same
+headers plus the Armbian 6.18.38 header package.
+
+### Changing a command sequence
+
+The golden traces make any change of the bus traffic fail the tests. To
+change one on purpose: update `SPEC.md` with the source for the change, then
+`make golden` and `UPDATE_GOLDEN=1 make qemu-check`, and review the diff of
+both golden files like code.
 
 ## Module parameters (read-only after load)
 
 | Parameter | Default | Meaning |
 |---|---|---|
 | `mtd` | empty = first matching chip | MTD index or name of any partition on the chip (partitions lead to the master) |
-| `probe_only` | 0 | 1 = read, validate, print the table, write level 0, do not install; enables `force_level` |
+| `probe_only` | 0 | 1 = read, validate and print the table, write level 0, do not install; enables `force_level` |
 | `readback` | 0 | 1 = read the registers with `37h` before and after (SPEC §7); enables `regs` |
 
 Binding is done from an MTD notifier, so the load order against `sunxi_nand`
-does not matter. To load it at boot after the bench test, for example:
+does not matter. To load it at boot once the bench test has passed:
 `echo 'softdep sunxi_nand post: ctnand_rr' > /etc/modprobe.d/ctnand_rr.conf`.
 
 ## debugfs `/sys/kernel/debug/ctnand_rr/`
 
-`state` (mode, reason, chip, OTP verdict and copies, level), `table`, `stats`
-(SPEC §6), `otp_raw` (raw 2 + 1024 bytes of the last OTP read),
-`force_level` (probe_only only), `regs` (readback only).
+| File | Content |
+|---|---|
+| `state` | mode, reason of a refusal, chip, OTP verdict and copies, level |
+| `table` | the validated table, one row per level |
+| `stats` | retry counters (SPEC §6) |
+| `otp_raw` | raw 2 + 1024 bytes of the last OTP read |
+| `force_level` | write a level and keep it (`probe_only=1` only) |
+| `regs` | the eight registers, read now (`readback=1` only) |
 
 ## Kernel interfaces used
 
-Exported: `nand_reset_op`, `nand_read_page_op`, `nand_read_data_op`,
+Exported symbols: `nand_reset_op`, `nand_read_page_op`, `nand_read_data_op`,
 `nand_select_target`, `nand_deselect_target`, `register_mtd_user`,
 `unregister_mtd_user`, `__get_mtd_device`, `__put_mtd_device`, plus generic
 kernel services (mutex, workqueue, debugfs, reboot notifier). Fields and
 inline helpers of `rawnand.h`/`mtd.h`: `chip->lock`, `chip->suspended`,
 `chip->controller->lock`, `chip->controller->ops->exec_op` (what the core's
 internal `nand_exec_op()` calls), `chip->ops.setup_read_retry`,
-`chip->read_retries`, `chip->ecc.read_page`/`read_subpage` (observed, not
-changed in effect). No non-exported symbol is needed.
+`chip->read_retries`, `chip->ecc.read_page`/`read_subpage` (wrapped to
+observe the result; data and return value pass through). No non-exported
+symbol is needed.
+
+## Known limits
+
+- Level 0 is not restored on a panic, `emergency_restart()` or sysrq-b
+  (SPEC §5.3); a power cycle always restores the chip's defaults.
+- One chip, one target, controller driver `sunxi_nand` only; anything else is
+  refused before a byte is sent.
+- U-Boot proper only; the SPL is unchanged.
+
+## License
+
+GPL-2.0-or-later (SPDX tags in every file; `GPL-2.0+` in the files that go
+into U-Boot, following that project's convention).

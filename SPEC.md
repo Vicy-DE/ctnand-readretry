@@ -2,10 +2,17 @@
 
 The one reference for the Linux module `ctnand_rr.ko` and the U-Boot patch P6.
 Both run the same code for everything chip-specific: `hynix_rr.c` / `hynix_rr.h`
-(sequences as data, OTP table validation, retry accounting). Section numbers
-below are referred to from that code.
+(identity, sequences as data, OTP table validation, level tracking and retry
+accounting). Section numbers below are referred to from that code as "SPEC §n".
 
-Sources and abbreviations (paths relative to `cubietruck-handoff/`):
+**Status: derived from source code, not yet validated on hardware.** SK Hynix
+does not publish these commands. Everything here comes from the two
+independent implementations V and R below; §11 lists what only a bench test
+can show, and `BENCH-TEST.md` is that test.
+
+Sources and abbreviations. V, VS and VT are files of Allwinner's `sunxi-nand`
+BSP driver (the boot0 loader that shipped on these boards); L and U are the
+unmodified upstream trees. Paths are those of the author's working tree:
 
 | | Source |
 |---|---|
@@ -16,9 +23,10 @@ Sources and abbreviations (paths relative to `cubietruck-handoff/`):
 | **L** | `kernel/linux-6.12/drivers/mtd/nand/raw/` (the functions cited are identical in 6.12.121 and 6.18.38: checked against kernel.org) |
 | **U** | `u-boot-2023.01/drivers/mtd/nand/raw/` |
 
-The main bus listing in this document can be regenerated from the code with
-`make user && build-user/print_sequences` (pass a saved `otp_raw` blob to see
-the real level values).
+The bus listings in this document can be regenerated from the code with
+`make sequences` (`build-user/print_sequences otp_raw.bin` shows the level
+values of a saved `otp_raw` blob). §12 describes how the tests hold the code
+to these listings.
 
 ---
 
@@ -170,6 +178,15 @@ Each page starts at level 0.
 V's boot0 differs: the level is sticky per chip and the next failing page
 starts at the last good level, wrapping modulo 8 (VS:183-224). Not used here.
 
+Both glues pass the core's call to `hynix_rr_setup_read_retry()`, which tracks
+the level in the chip and does not write a level again that the chip is known
+to hold (the last write of that level completed, nothing written since). The
+core's stepping 1, 2, …, 7, 0 never asks for the current level, so this does
+not change any sequence above; it only saves the write when a read error left
+the chip at level 1 and the next failing page starts before the restore of
+§5.2 has run. After a failed write the level counts as unknown and the next
+level is always written. Restores (§5.2) are never skipped.
+
 Directly after a valid OTP read, level 0 is written (V: `NFC_GetDefaultParam()`
 then `NFC_SetDefaultParam()` with row 0, VS:366-367, V:1306-1327). This also
 overwrites `CCh = 4Dh` from step 2 of §3.1.
@@ -217,6 +234,7 @@ sets level 1.
 | `exhausted` | ECC failure at level 7 (the page is returned as `-EBADMSG`) |
 | `io_aborts` | read error inside a sequence (the core stops at that level) |
 | `set_errors`, `set_aborts` | failed register writes; those that ended a sequence |
+| `set_skipped` | level writes not sent because the chip already held the level (§5.1; expected 0) |
 | `stale_reads`, `stale_restores` | reads while left at a non-default level; restores by the module |
 | `out_of_order` | core steps other than 0,1,…,7,0 (expected 0) |
 
@@ -321,5 +339,23 @@ chip generation and is not used.
 - That level writes take effect (fewer errors on aged pages at some level,
   or a different bit-error count on a known page).
 - Whether `FFh` resets the parameter registers; whether they survive a warm
-  reset (03-uboot-design T17).
+  reset (BENCH-TEST step 4).
 - Real ECC behaviour: which levels recover which pages, and the time cost.
+
+## 12. How the code is held to this specification
+
+- `hynix_rr_exec()` is the only path to a controller and passes nothing
+  outside the allow-list of §2 (`test/test_retry_model.c` checks that
+  program, erase and other foreign opcodes are refused).
+- `test/test_retry_model.c` and `test/test_uboot_glue.c` compare the OTP read
+  with the vendor sequence written out by hand from V, cycle by cycle, on a
+  strict bus model of the chip (`test/hynix_model.c`) that counts every
+  unexpected cycle and every program or erase opcode.
+- Wire traces: `test/test_wire_trace.c` (core and U-Boot glue, with and
+  without R/B#) and the QEMU test (Linux glue through the real NAND core and
+  sunxi's operation encoding) print every bus cycle of a fixed list of
+  scenarios, including bus errors at every position of the OTP read. The
+  output must equal `test/wire_trace.golden` and `test/qemu/wire_trace.golden`
+  byte for byte, so a changed sequence cannot pass unnoticed.
+- The models encode this document's reading of V and R. They cannot show what
+  the real chip does; that is §11.
