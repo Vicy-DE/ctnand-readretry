@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* TEST ONLY: NFC command word to bus cycles, see sunxi_nfc_model.h */
 #include "sunxi_nfc_model.h"
 

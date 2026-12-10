@@ -1,15 +1,17 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Read-retry for the SK Hynix H27UCG8T2ATR-BC (ID ad de 94 da 74 c4).
  *
  * Portable core shared by the Linux module (ctnand_rr), the U-Boot patch (P6)
- * and the userspace tests. It holds the command sequences as data, the OTP
- * table parser and validator, and the retry accounting. It does no I/O of its
- * own: every bus operation goes through hynix_rr_io.exec(), which the caller
- * implements for its NAND controller.
+ * and the userspace tests. It holds the chip's identity, the command
+ * sequences as data, the OTP table parser and validator, and the retry
+ * accounting. It does no I/O of its own: every bus operation goes through
+ * hynix_rr_io.exec(), which the caller implements for its NAND controller.
  *
- * SPEC.md in this directory is the normative description; the section
- * numbers in the comments below refer to it.
+ * SPEC.md next to this file is the normative description; the section
+ * numbers ("SPEC §n") in the comments refer to it.
+ *
+ * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
  */
 #ifndef HYNIX_RR_H
 #define HYNIX_RR_H
@@ -25,7 +27,21 @@ typedef uint16_t u16;
 typedef uint32_t u32;
 #endif
 
-/* Geometry of the table (SPEC §1, §4) */
+/* --- chip identity (SPEC §1) ---------------------------------------------- */
+
+#define HYNIX_RR_ID_BYTES	6
+#define HYNIX_RR_PAGE_SIZE	8192u		/* data bytes per page */
+#define HYNIX_RR_OOB_SIZE	640u		/* spare bytes per page */
+#define HYNIX_RR_BLOCK_SIZE	(2u << 20)	/* bytes per erase block */
+
+extern const u8 hynix_rr_chip_id[HYNIX_RR_ID_BYTES];
+
+bool hynix_rr_id_matches(const u8 *id, unsigned int len);
+bool hynix_rr_model_matches(const char *model);
+bool hynix_rr_geometry_matches(u32 page_size, u32 oob_size, u32 block_size);
+
+/* --- table geometry (SPEC §1, §4) ----------------------------------------- */
+
 #define HYNIX_RR_LEVELS		8	/* level 0 = default, 1..7 = retry */
 #define HYNIX_RR_REGS		8	/* registers per level */
 #define HYNIX_RR_COPIES		8	/* copies of the table in the OTP page */
@@ -33,11 +49,18 @@ typedef uint32_t u32;
 #define HYNIX_RR_COPY_BYTES	(2 * HYNIX_RR_SET_BYTES)	/* 128 */
 #define HYNIX_RR_OTP_BYTES	(HYNIX_RR_COPIES * HYNIX_RR_COPY_BYTES)	/* 1024 */
 #define HYNIX_RR_HDR_BYTES	2
+/* one OTP read as the callers store it: the header, then the copies */
+#define HYNIX_RR_RAW_BYTES	(HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES)
 #define HYNIX_RR_OTP_PAGE	0x200	/* row address of the OTP page */
 #define HYNIX_RR_OTP_ATTEMPTS	5	/* vendor: NFC_GetDefaultParam() */
 #define HYNIX_RR_MIN_INTACT	2	/* agreeing intact copies required */
 
-/* Opcodes used by this code, and nothing else (SPEC §2) */
+/* register addresses, in the order they are written and stored in a level */
+extern const u8 hynix_rr_reg_addr[HYNIX_RR_REGS];
+
+/* --- bus operations (SPEC §2) --------------------------------------------- */
+
+/* Opcodes used by this code, and nothing else */
 #define HYNIX_RR_CMD_READ0	0x00
 #define HYNIX_RR_CMD_OTP_2	0x04
 #define HYNIX_RR_CMD_APPLY	0x16
@@ -54,12 +77,6 @@ typedef uint32_t u32;
 #define HYNIX_RR_OTP_VAL_A	0x40
 #define HYNIX_RR_OTP_REG_B	0xcc
 #define HYNIX_RR_OTP_VAL_B	0x4d
-
-#define HYNIX_RR_LEVEL_UNKNOWN	(-1)
-
-extern const u8 hynix_rr_chip_id[6];
-extern const char hynix_rr_model_prefix[];
-extern const u8 hynix_rr_reg_addr[HYNIX_RR_REGS];
 
 /*
  * One bus transaction. Each type is a fixed sequence of NAND bus cycles
@@ -105,14 +122,27 @@ struct hynix_rr_cycle {
 
 #define HYNIX_RR_MAX_OP_CYCLES	9
 
-/* The fixed sequences of SPEC §3 */
+/* The fixed sequences of SPEC §3, and the reset that starts a restore (§5.2) */
 extern const struct hynix_rr_op hynix_rr_otp_entry_ops[];
 extern const unsigned int hynix_rr_otp_entry_nops;
 extern const struct hynix_rr_op hynix_rr_otp_exit_ops[];
 extern const unsigned int hynix_rr_otp_exit_nops;
+extern const struct hynix_rr_op hynix_rr_reset_op;
 
 #define HYNIX_RR_SET_LEVEL_OPS	(2 * HYNIX_RR_REGS)
 #define HYNIX_RR_GET_REGS_OPS	HYNIX_RR_REGS
+
+struct hynix_rr_table;
+
+bool hynix_rr_op_allowed(const struct hynix_rr_op *op);
+int hynix_rr_op_cycles(const struct hynix_rr_op *op,
+		       struct hynix_rr_cycle *cy, int max);
+unsigned int hynix_rr_build_set_level(const struct hynix_rr_table *t,
+				      unsigned int level,
+				      struct hynix_rr_op *ops);
+unsigned int hynix_rr_build_get_regs(struct hynix_rr_op *ops);
+
+/* --- table (SPEC §4) ------------------------------------------------------ */
 
 /* Validated table: val[level][register index] */
 struct hynix_rr_table {
@@ -136,6 +166,13 @@ struct hynix_rr_parse_info {
 	u8 verdict;		/* enum hynix_rr_verdict */
 };
 
+enum hynix_rr_verdict hynix_rr_parse(const u8 *hdr, const u8 *otp,
+				     struct hynix_rr_table *t,
+				     struct hynix_rr_parse_info *info);
+const char *hynix_rr_verdict_str(unsigned int verdict);
+
+/* --- procedures (all bus access through io->exec) ------------------------- */
+
 /* Bus executor supplied by the platform glue */
 struct hynix_rr_io {
 	/*
@@ -154,25 +191,6 @@ struct hynix_rr_probe {
 	struct hynix_rr_parse_info info;	/* of the last attempt */
 };
 
-/* --- sequences ----------------------------------------------------------- */
-
-bool hynix_rr_op_allowed(const struct hynix_rr_op *op);
-int hynix_rr_op_cycles(const struct hynix_rr_op *op,
-		       struct hynix_rr_cycle *cy, int max);
-unsigned int hynix_rr_build_set_level(const struct hynix_rr_table *t,
-				      unsigned int level,
-				      struct hynix_rr_op *ops);
-unsigned int hynix_rr_build_get_regs(struct hynix_rr_op *ops);
-
-/* --- table --------------------------------------------------------------- */
-
-enum hynix_rr_verdict hynix_rr_parse(const u8 *hdr, const u8 *otp,
-				     struct hynix_rr_table *t,
-				     struct hynix_rr_parse_info *info);
-const char *hynix_rr_verdict_str(unsigned int verdict);
-
-/* --- procedures (all bus access through io->exec) ------------------------ */
-
 int hynix_rr_exec(const struct hynix_rr_io *io, const struct hynix_rr_op *op,
 		  u8 *buf);
 int hynix_rr_read_otp(const struct hynix_rr_io *io, u8 *hdr, u8 *otp);
@@ -184,7 +202,9 @@ int hynix_rr_read_regs(const struct hynix_rr_io *io, u8 *regs);
 int hynix_rr_init_chip(const struct hynix_rr_io *io, u8 *hdr, u8 *otp,
 		       struct hynix_rr_table *t, struct hynix_rr_probe *res);
 
-/* --- retry accounting (SPEC §6) ------------------------------------------ */
+/* --- level tracking and accounting (SPEC §6) ------------------------------ */
+
+#define HYNIX_RR_LEVEL_UNKNOWN	(-1)	/* a register write failed half-way */
 
 enum hynix_rr_read_result {
 	HYNIX_RR_READ_OK = 0,		/* no ECC failure in this read */
@@ -206,13 +226,14 @@ struct hynix_rr_stats {
 	unsigned long io_aborts;	/* read error in a sequence (core aborts) */
 	unsigned long set_errors;	/* failed register writes (any origin) */
 	unsigned long set_aborts;	/* sequences ended by a failed write */
+	unsigned long set_skipped;	/* core asked for the level already set */
 	unsigned long stale_reads;	/* reads while left at a non-default level */
 	unsigned long stale_restores;	/* level 0 written by the glue */
 	unsigned long out_of_order;	/* core steps other than 0,1,..,7,0 */
 };
 
 struct hynix_rr_state {
-	int level;		/* level in the chip, HYNIX_RR_LEVEL_UNKNOWN */
+	int level;		/* level in the chip, or HYNIX_RR_LEVEL_UNKNOWN */
 	bool in_seq;		/* core sequence open: level 1 set, no outcome yet */
 	bool stale;		/* chip left at a non-default level by an abort */
 	struct hynix_rr_stats st;
@@ -223,5 +244,8 @@ void hynix_rr_note_set(struct hynix_rr_state *s, int level, bool ok,
 		       enum hynix_rr_origin origin);
 void hynix_rr_note_read(struct hynix_rr_state *s,
 			enum hynix_rr_read_result r);
+int hynix_rr_setup_read_retry(const struct hynix_rr_io *io,
+			      const struct hynix_rr_table *t,
+			      struct hynix_rr_state *s, int level);
 
 #endif /* HYNIX_RR_H */

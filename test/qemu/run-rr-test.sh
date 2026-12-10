@@ -22,6 +22,7 @@ BB=$RIG/dl/busybox-static-armhf/x/usr/bin/busybox
 CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
 QEMU=${QEMU:-qemu-system-arm}
 TMO=${TMO:-600}
+GOLDEN=$HERE/wire_trace.golden
 
 for f in "$KDIR/Makefile" "$VMLINUZ" "$BB"; do
 	[ -e "$f" ] || { echo "missing $f (see $RIG/README.md)" >&2; exit 1; }
@@ -68,13 +69,33 @@ timeout -k 5 "$TMO" "$QEMU" -M virt -cpu cortex-a15 -m 256 -nographic -no-reboot
 qrc=$?
 set -e
 
-grep -E 'RRTEST (FAIL|====|RESULT)|ctnand_rr:|simsunxi: at reboot' "$LOG" || true
+grep -E 'RRTEST (FAIL|====|RESULT)|ctnand_rr:|simsunxi: at reboot: level' "$LOG" || true
 rc=0
 grep -q 'RRTEST RESULT: PASS' "$LOG" || { echo "FAIL: guest checks"; rc=1; }
 grep -q 'simsunxi: at reboot: level 0, violations 0, program/erase 0' "$LOG" ||
 	{ echo "FAIL: reboot notifier did not restore level 0"; rc=1; }
 if grep -nE 'BUG:|WARNING:|Oops|Unable to handle|INFO: task|Kernel panic|refcount_t' "$LOG"; then
 	echo "FAIL: kernel warnings in the log"; rc=1
+fi
+# The wire trace: every bus cycle the simulated chip saw, per simsunxi
+# instance, plus what the reboot notifier sent.
+TRACE=$WORK/wire_trace.txt
+{
+	tr -d '\r' <"$LOG" | sed -n 's/^RRTRACE //p'
+	echo "== at reboot"
+	tr -d '\r' <"$LOG" | sed -n 's/^.*simsunxi: at reboot: cycle //p'
+} >"$TRACE"
+if grep -q TRUNCATED "$TRACE"; then
+	echo "FAIL: wire trace truncated (raise HM_LOG_MAX)"; rc=1
+fi
+if [ "${UPDATE_GOLDEN:-0}" = 1 ]; then
+	cp "$TRACE" "$GOLDEN"; echo "golden wire trace updated: $GOLDEN"
+elif cmp -s "$TRACE" "$GOLDEN"; then
+	echo "wire trace: $(grep -cv '^==' "$TRACE") bus cycles, identical to $(basename "$GOLDEN")"
+else
+	echo "FAIL: wire trace differs from $GOLDEN:"
+	diff -u "$GOLDEN" "$TRACE" | head -40 || true
+	rc=1
 fi
 echo "qemu exit $qrc; $(grep -c 'RRTEST ok' "$LOG") checks ok, $(grep -c 'RRTEST FAIL' "$LOG") failed"
 echo "result: $([ $rc = 0 ] && echo PASS || echo FAIL)"

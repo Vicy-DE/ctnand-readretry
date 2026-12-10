@@ -1,10 +1,12 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Read-retry for the SK Hynix H27UCG8T2ATR-BC: portable core.
  * See hynix_rr.h for the interface and SPEC.md for the specification.
  *
- * Vendor references ("vendor :N") are lines of
- * repo/drivers/sunxi-nand-v12/lib/src/boot0/nfc_for_boot0.c.
+ * Vendor references ("vendor :N") are line numbers of Allwinner's boot0
+ * source nfc_for_boot0.c, source "V" of SPEC.md.
+ *
+ * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
  */
 #ifdef __KERNEL__
 #include <linux/errno.h>
@@ -18,8 +20,36 @@
 
 #define ARRAY_LEN(a)	(sizeof(a) / sizeof((a)[0]))
 
-const u8 hynix_rr_chip_id[6] = { 0xad, 0xde, 0x94, 0xda, 0x74, 0xc4 };
-const char hynix_rr_model_prefix[] = "H27UCG8T2ATR";
+/* --- chip identity (SPEC §1) ---------------------------------------------- */
+
+const u8 hynix_rr_chip_id[HYNIX_RR_ID_BYTES] = {
+	0xad, 0xde, 0x94, 0xda, 0x74, 0xc4
+};
+
+static const char hynix_rr_model_prefix[] = "H27UCG8T2ATR";
+
+/* @id: the READ ID bytes the NAND core stored, @len of them */
+bool hynix_rr_id_matches(const u8 *id, unsigned int len)
+{
+	return len >= HYNIX_RR_ID_BYTES &&
+	       !memcmp(id, hynix_rr_chip_id, HYNIX_RR_ID_BYTES);
+}
+
+/* @model: the name from the NAND core's ID table, may be NULL */
+bool hynix_rr_model_matches(const char *model)
+{
+	return model && !strncmp(model, hynix_rr_model_prefix,
+				 sizeof(hynix_rr_model_prefix) - 1);
+}
+
+bool hynix_rr_geometry_matches(u32 page_size, u32 oob_size, u32 block_size)
+{
+	return page_size == HYNIX_RR_PAGE_SIZE &&
+	       oob_size == HYNIX_RR_OOB_SIZE &&
+	       block_size == HYNIX_RR_BLOCK_SIZE;
+}
+
+/* --- sequences as data (SPEC §2, §3) -------------------------------------- */
 
 /* SPEC §1; vendor :1220-1230 (read-retry mode 2) */
 const u8 hynix_rr_reg_addr[HYNIX_RR_REGS] = {
@@ -41,6 +71,7 @@ const struct hynix_rr_op hynix_rr_otp_entry_ops[] = {
 	  .len = HYNIX_RR_HDR_BYTES },
 	{ .type = HYNIX_RR_OP_DIN, .len = HYNIX_RR_OTP_BYTES },
 };
+
 const unsigned int hynix_rr_otp_entry_nops = ARRAY_LEN(hynix_rr_otp_entry_ops);
 
 /* SPEC §3.2: leave the OTP page; vendor :1065-1075. Always sent. */
@@ -48,7 +79,13 @@ const struct hynix_rr_op hynix_rr_otp_exit_ops[] = {
 	{ .type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET },
 	{ .type = HYNIX_RR_OP_CMD_WAIT, .cmd = HYNIX_RR_CMD_OTP_EXIT },
 };
+
 const unsigned int hynix_rr_otp_exit_nops = ARRAY_LEN(hynix_rr_otp_exit_ops);
+
+/* SPEC §5.2: first operation of a restore */
+const struct hynix_rr_op hynix_rr_reset_op = {
+	.type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET,
+};
 
 /*
  * Allow-list of everything this code may put on the bus (SPEC §2). The
@@ -85,79 +122,105 @@ bool hynix_rr_op_allowed(const struct hynix_rr_op *op)
 	}
 }
 
-static int add_cycle(struct hynix_rr_cycle *cy, int n, int max, u8 type,
-		     u8 byte, u16 len)
+/* Cycle list under construction; n runs on past max to report overflow */
+struct cycle_list {
+	struct hynix_rr_cycle *cy;
+	int n;
+	int max;
+};
+
+static void add_cycle(struct cycle_list *l, u8 type, u8 byte, u16 len)
 {
-	if (n >= max)
-		return -1;
-	cy[n].type = type;
-	cy[n].byte = byte;
-	cy[n].len = len;
-	return n + 1;
+	if (l->n < l->max) {
+		l->cy[l->n].type = type;
+		l->cy[l->n].byte = byte;
+		l->cy[l->n].len = len;
+	}
+	l->n++;
+}
+
+static void add_cmd(struct cycle_list *l, u8 cmd)
+{
+	add_cycle(l, HYNIX_RR_CY_CMD, cmd, 0);
+}
+
+static void add_addr(struct cycle_list *l, u8 addr)
+{
+	add_cycle(l, HYNIX_RR_CY_ADDR, addr, 0);
+}
+
+static void add_dout(struct cycle_list *l, u8 data)
+{
+	add_cycle(l, HYNIX_RR_CY_DOUT, data, 0);
+}
+
+static void add_din(struct cycle_list *l, u16 len)
+{
+	add_cycle(l, HYNIX_RR_CY_DIN, 0, len);
+}
+
+static void add_wait(struct cycle_list *l)
+{
+	add_cycle(l, HYNIX_RR_CY_WAIT, 0, 0);
 }
 
 /*
  * The bus cycles of one operation (8-bit bus, 2 column and 3 row address
- * cycles as on this chip). Returns the number of cycles, or -EINVAL.
+ * cycles as on this chip). This is the reference an executor is tested
+ * against. Returns the number of cycles, or -EINVAL for an unknown type or
+ * when @cy has fewer than that many (@max) entries.
  */
 int hynix_rr_op_cycles(const struct hynix_rr_op *op,
 		       struct hynix_rr_cycle *cy, int max)
 {
-	int n = 0;
-
-#define CY(t, b, l) do {				\
-		n = add_cycle(cy, n, max, (t), (b), (l));	\
-		if (n < 0)					\
-			return -EINVAL;				\
-	} while (0)
+	struct cycle_list l = { .cy = cy, .max = max };
 
 	switch (op->type) {
 	case HYNIX_RR_OP_RESET:
-		CY(HYNIX_RR_CY_CMD, HYNIX_RR_CMD_RESET, 0);
-		CY(HYNIX_RR_CY_WAIT, 0, 0);
+		add_cmd(&l, HYNIX_RR_CMD_RESET);
+		add_wait(&l);
 		break;
 	case HYNIX_RR_OP_CMD:
-		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
+		add_cmd(&l, op->cmd);
 		break;
 	case HYNIX_RR_OP_CMD_WAIT:
-		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
-		CY(HYNIX_RR_CY_WAIT, 0, 0);
+		add_cmd(&l, op->cmd);
+		add_wait(&l);
 		break;
 	case HYNIX_RR_OP_CMD_ADDR_DOUT:
-		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
-		CY(HYNIX_RR_CY_ADDR, op->addr, 0);
-		CY(HYNIX_RR_CY_DOUT, op->data, 0);
+		add_cmd(&l, op->cmd);
+		add_addr(&l, op->addr);
+		add_dout(&l, op->data);
 		break;
 	case HYNIX_RR_OP_ADDR:
-		CY(HYNIX_RR_CY_ADDR, op->addr, 0);
+		add_addr(&l, op->addr);
 		break;
 	case HYNIX_RR_OP_DOUT:
-		CY(HYNIX_RR_CY_DOUT, op->data, 0);
+		add_dout(&l, op->data);
 		break;
 	case HYNIX_RR_OP_CMD_ADDR_DIN:
-		CY(HYNIX_RR_CY_CMD, op->cmd, 0);
-		CY(HYNIX_RR_CY_ADDR, op->addr, 0);
-		CY(HYNIX_RR_CY_DIN, 0, op->len);
+		add_cmd(&l, op->cmd);
+		add_addr(&l, op->addr);
+		add_din(&l, op->len);
 		break;
 	case HYNIX_RR_OP_READ_PAGE:
-		CY(HYNIX_RR_CY_CMD, HYNIX_RR_CMD_READ0, 0);
-		CY(HYNIX_RR_CY_ADDR, 0x00, 0);		/* column, low */
-		CY(HYNIX_RR_CY_ADDR, 0x00, 0);		/* column, high */
-		CY(HYNIX_RR_CY_ADDR, op->page & 0xff, 0);
-		CY(HYNIX_RR_CY_ADDR, (op->page >> 8) & 0xff, 0);
-		CY(HYNIX_RR_CY_ADDR, (op->page >> 16) & 0xff, 0);
-		CY(HYNIX_RR_CY_CMD, HYNIX_RR_CMD_READSTART, 0);
-		CY(HYNIX_RR_CY_WAIT, 0, 0);
-		CY(HYNIX_RR_CY_DIN, 0, op->len);
+		add_cmd(&l, HYNIX_RR_CMD_READ0);
+		add_addr(&l, 0x00);			/* column, low */
+		add_addr(&l, 0x00);			/* column, high */
+		add_addr(&l, op->page & 0xff);
+		add_addr(&l, (op->page >> 8) & 0xff);
+		add_addr(&l, (op->page >> 16) & 0xff);
+		add_cmd(&l, HYNIX_RR_CMD_READSTART);
+		add_wait(&l);
+		add_din(&l, op->len);
 		break;
 	case HYNIX_RR_OP_DIN:
-		CY(HYNIX_RR_CY_DIN, 0, op->len);
+		add_din(&l, op->len);
 		break;
 	default:
 		return -EINVAL;
 	}
-#undef CY
-	return n;
+	return l.n <= max ? l.n : -EINVAL;
 }
 
 /*
@@ -203,13 +266,19 @@ unsigned int hynix_rr_build_get_regs(struct hynix_rr_op *ops)
 	return HYNIX_RR_REGS;
 }
 
+/* --- table (SPEC §4) ------------------------------------------------------ */
+
 /*
  * SPEC §4. Header 08 08 (vendor :1031). Copy j = otp[128j..128j+127]:
  * 64 values, then their 64 inverses (vendor :1042-1060). Value byte
  * 8 * level + reg (vendor :1128, NFC_GetOTPValue :1253-1255).
  * Stricter than the vendor, which takes the first intact copy: at least
  * HYNIX_RR_MIN_INTACT copies must be intact, all intact copies must agree,
- * and a table whose levels are all equal is refused.
+ * and a table whose levels are all equal is refused. The OTP page is read
+ * without ECC, and a wrong level 0 would shift every normal read.
+ *
+ * @info is always filled in (for the refusal report); @t only on
+ * HYNIX_RR_TABLE_OK.
  */
 enum hynix_rr_verdict hynix_rr_parse(const u8 *hdr, const u8 *otp,
 				     struct hynix_rr_table *t,
@@ -292,6 +361,9 @@ const char *hynix_rr_verdict_str(unsigned int verdict)
 	}
 }
 
+/* --- procedures ----------------------------------------------------------- */
+
+/* The only way to the executor: nothing outside the allow-list passes */
 int hynix_rr_exec(const struct hynix_rr_io *io, const struct hynix_rr_op *op,
 		  u8 *buf)
 {
@@ -328,6 +400,11 @@ int hynix_rr_read_otp(const struct hynix_rr_io *io, u8 *hdr, u8 *otp)
 	return ret;
 }
 
+/*
+ * SPEC §5: write row @level of @t to the eight registers. Stops at the first
+ * failing operation; the registers are then partly written and a restore
+ * must follow.
+ */
 int hynix_rr_write_level(const struct hynix_rr_io *io,
 			 const struct hynix_rr_table *t, unsigned int level)
 {
@@ -354,17 +431,15 @@ int hynix_rr_write_level(const struct hynix_rr_io *io,
 int hynix_rr_restore_defaults(const struct hynix_rr_io *io,
 			      const struct hynix_rr_table *t)
 {
-	static const struct hynix_rr_op reset = {
-		.type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET,
-	};
 	int ret;
 
-	ret = hynix_rr_exec(io, &reset, NULL);
+	ret = hynix_rr_exec(io, &hynix_rr_reset_op, NULL);
 	if (ret)
 		return ret;
 	return hynix_rr_write_level(io, t, 0);
 }
 
+/* SPEC §7 (diagnostic only): read the eight registers into @regs */
 int hynix_rr_read_regs(const struct hynix_rr_io *io, u8 *regs)
 {
 	struct hynix_rr_op ops[HYNIX_RR_GET_REGS_OPS];
@@ -415,14 +490,18 @@ int hynix_rr_init_chip(const struct hynix_rr_io *io, u8 *hdr, u8 *otp,
 	return ret;
 }
 
-/* --- accounting (SPEC §6) ------------------------------------------------ */
+/* --- level tracking and accounting (SPEC §6) ------------------------------ */
 
+/* Call after level 0 was written: hynix_rr_init_chip() returned 0 */
 void hynix_rr_state_init(struct hynix_rr_state *s)
 {
-	memset(s, 0, sizeof(*s));
-	s->level = 0;
+	memset(s, 0, sizeof(*s));	/* level 0, no sequence, not stale */
 }
 
+/*
+ * Record a register write: level @level was requested by @origin and the
+ * write succeeded (@ok) or stopped half-way.
+ */
 void hynix_rr_note_set(struct hynix_rr_state *s, int level, bool ok,
 		       enum hynix_rr_origin origin)
 {
@@ -464,6 +543,7 @@ void hynix_rr_note_set(struct hynix_rr_state *s, int level, bool ok,
 	s->level = level;
 }
 
+/* Record the outcome of one ECC page (or subpage) read */
 void hynix_rr_note_read(struct hynix_rr_state *s,
 			enum hynix_rr_read_result r)
 {
@@ -493,4 +573,32 @@ void hynix_rr_note_read(struct hynix_rr_state *s,
 		s->stale = true;
 		break;
 	}
+}
+
+/*
+ * The body of the NAND core's setup_read_retry() hook, shared by both glues
+ * (SPEC §5.1): range check, register write, accounting.
+ *
+ * The write is skipped when the chip is known to hold @level already: the
+ * last write of that level completed and nothing was written since. The
+ * core's own stepping (1, 2, .., 7, 0) never asks for the current level; this
+ * only happens when a read error left the chip at level 1 and the next
+ * failing page starts its sequence before the glue's restore ran. After a
+ * failed write the level is unknown and nothing is skipped. Restores do not
+ * come through here and are always written (SPEC §5.2).
+ */
+int hynix_rr_setup_read_retry(const struct hynix_rr_io *io,
+			      const struct hynix_rr_table *t,
+			      struct hynix_rr_state *s, int level)
+{
+	int ret = 0;
+
+	if (level < 0 || level >= HYNIX_RR_LEVELS)
+		return -EINVAL;
+	if (s->level == level)
+		s->st.set_skipped++;
+	else
+		ret = hynix_rr_write_level(io, t, level);
+	hynix_rr_note_set(s, level, !ret, HYNIX_RR_BY_CORE);
+	return ret;
 }

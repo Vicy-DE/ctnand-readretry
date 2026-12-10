@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * simsunxi: TEST ONLY. A simulated raw NAND controller that registers as
  * platform driver "sunxi_nand" (no real sunxi_nand may be loaded), so that
@@ -17,7 +17,8 @@
  *    model's registers and a per-page mask of good levels.
  *
  * debugfs /sys/kernel/debug/simsunxi/: level, violations, last_violation,
- * program_erase, otp_reads, otp_exits, commits, cycles, reads.
+ * program_erase, otp_reads, otp_exits, commits, cycles, reads, and trace
+ * (every bus cycle since load, one per line, see hm_cycle_str()).
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
@@ -84,6 +85,7 @@ struct sim {
 	unsigned int reads;
 	u8 sram[NFC_SRAM_SIZE];		/* the controller's RAM0; exec_op is serialised */
 	unsigned int corrupt_transfers;	/* otp=transient */
+	unsigned int trace_mark;	/* cycles already read through debugfs */
 	struct dentry *dbg;
 };
 
@@ -386,14 +388,45 @@ static int table_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(table);
 
+/*
+ * The wire trace. Reading it also marks the position, so that the reboot
+ * notifier can print what was sent after the last read.
+ */
+static int trace_show(struct seq_file *m, void *v)
+{
+	const struct hm_chip *c = the_sim->model;
+	char line[HM_CYCLE_STR_MAX];
+	unsigned int i;
+
+	for (i = 0; i < c->ncycles && i < HM_LOG_MAX; i++) {
+		hm_cycle_str(&c->log[i], line, sizeof(line));
+		seq_printf(m, "%s\n", line);
+	}
+	if (c->ncycles > HM_LOG_MAX)
+		seq_printf(m, "TRUNCATED at %u of %u cycles\n", HM_LOG_MAX,
+			   c->ncycles);
+	the_sim->trace_mark = c->ncycles;
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(trace);
+
 /* --- reboot: report the chip state after ctnand_rr's notifier ran ------- */
 
 static int sim_reboot(struct notifier_block *nb, unsigned long a, void *d)
 {
-	if (the_sim)
-		pr_info("at reboot: level %d, violations %u, program/erase %u\n",
-			hm_level(the_sim->model, &the_sim->table),
-			the_sim->model->violations, the_sim->model->program_erase);
+	const struct hm_chip *c;
+	char line[HM_CYCLE_STR_MAX];
+	unsigned int i;
+
+	if (!the_sim)
+		return NOTIFY_DONE;
+	c = the_sim->model;
+	for (i = the_sim->trace_mark; i < c->ncycles && i < HM_LOG_MAX; i++) {
+		hm_cycle_str(&c->log[i], line, sizeof(line));
+		pr_info("at reboot: cycle %s\n", line);
+	}
+	pr_info("at reboot: level %d, violations %u, program/erase %u\n",
+		hm_level(c, &the_sim->table), c->violations, c->program_erase);
 	return NOTIFY_DONE;
 }
 
@@ -520,6 +553,7 @@ static int sim_probe(struct platform_device *pdev)
 	debugfs_create_file("last_violation", 0444, s->dbg, NULL,
 			    &last_violation_fops);
 	debugfs_create_file("table", 0444, s->dbg, NULL, &table_fops);
+	debugfs_create_file("trace", 0444, s->dbg, NULL, &trace_fops);
 	debugfs_create_u32("violations", 0444, s->dbg, &s->model->violations);
 	debugfs_create_u32("program_erase", 0444, s->dbg, &s->model->program_erase);
 	debugfs_create_u32("otp_reads", 0444, s->dbg, &s->model->otp_reads);

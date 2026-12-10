@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * TEST ONLY: the parts of U-Boot 2023.01 include/linux/mtd/rawnand.h that
  * uboot/nand_hynix_rr.c uses, with the same names and meanings.

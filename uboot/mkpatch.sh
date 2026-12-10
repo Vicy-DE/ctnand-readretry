@@ -1,22 +1,29 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
 # Generate P6-hynix-h27ucg8t2atr-read-retry.patch against u-boot-2023.01.
 #
-# New files: drivers/mtd/nand/raw/{hynix_rr.c,hynix_rr.h} (copied verbatim
-# from ../, shared with the Linux module) and nand_hynix_rr.c (this dir).
-# Small edits of existing files are made below by exact-match replacement;
-# each anchor must occur exactly once, so a changed tree fails loudly.
+# New files: drivers/mtd/nand/raw/{hynix_rr.c,hynix_rr.h} (copied from ../,
+# shared with the Linux module; only the SPDX tag on line 1 is respelled
+# "GPL-2.0+", U-Boot's form of GPL-2.0-or-later) and nand_hynix_rr.c (this
+# dir). Small edits of existing files are made below by exact-match
+# replacement; each anchor must occur exactly once, so a changed tree fails
+# loudly.
 #
 # The patch is committed in a scratch git repository holding only the
 # touched files, with the identity below, and written by git format-patch.
+# It replaces the old patch in one rename, after it was written completely.
 #
-# Usage: uboot/mkpatch.sh [UBOOT_TREE]     (WORK defaults to $TMPDIR)
+# Usage: uboot/mkpatch.sh [UBOOT_TREE]
+#   OUT   patch to write (default: next to this script)
+#   WORK  scratch directory (default: under $TMPDIR)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 RRDIR=$(cd "$HERE/.." && pwd)
 TREE=${1:-$(cd "$RRDIR/../.." && pwd)/u-boot-2023.01}
 WORK=${WORK:-${TMPDIR:-/tmp}/ctnand_rr-uboot-gen}
-OUT=$HERE/P6-hynix-h27ucg8t2atr-read-retry.patch
+OUT=${OUT:-$HERE/P6-hynix-h27ucg8t2atr-read-retry.patch}
 NAME="Vicy-DE"
 EMAIL="maier_victor@web.de"
 
@@ -39,6 +46,11 @@ git add -A
 git commit -q -m base
 
 cp "$RRDIR/hynix_rr.c" "$RRDIR/hynix_rr.h" "$HERE/nand_hynix_rr.c" "$RAW/"
+sed -i '1s/GPL-2\.0-or-later/GPL-2.0+/' "$RAW/hynix_rr.c" "$RAW/hynix_rr.h"
+for f in hynix_rr.c hynix_rr.h nand_hynix_rr.c; do
+	head -1 "$RAW/$f" | grep -q 'SPDX-License-Identifier: GPL-2\.0+' ||
+		{ echo "$f: line 1 is not the GPL-2.0+ SPDX tag" >&2; exit 1; }
+done
 
 python3 -I - "$WORK" <<'PYEOF'
 import sys, os
@@ -232,9 +244,10 @@ U-Boot nor Linux used them, so a page with more bit errors than BCH 40
 bit/1 KiB can correct was lost, although shifted thresholds would still
 read it.
 
-- hynix_rr.c, hynix_rr.h: the command sequences as data, the OTP table
-  parser and validator (header 08 08, inverse copies, at least two
-  agreeing copies). Shared verbatim with the Linux module ctnand_rr.
+- hynix_rr.c, hynix_rr.h: the chip's identity, the command sequences as
+  data, the OTP table parser and validator (header 08 08, inverse
+  copies, at least two agreeing copies) and the level tracking. Shared
+  with the Linux module ctnand_rr.
 - nand_hynix_rr.c: from hynix_nand_init(), for this chip ID and model
   with NAND_NEED_SCRAMBLING only: read and validate the table, write
   level 0, install setup_read_retry with 8 levels. On any failure the
@@ -250,6 +263,7 @@ Commands sent: FFh, 36h, 16h, 17h, 04h, 19h, 00h, 30h, 38h; no program
 or erase command.
 MSG
 
-git format-patch -1 --stdout --no-signature >"$OUT"
+git format-patch -1 --stdout --no-signature >"$OUT.new.$$"
+mv "$OUT.new.$$" "$OUT"
 echo "wrote $OUT"
 git show --stat --format='%an <%ae>%n%s' HEAD | sed 's/^/  /'

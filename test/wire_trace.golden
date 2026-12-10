@@ -1,0 +1,2222 @@
+== core: probe, valid table (SPEC 3, 5.1)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 57 cycles, return 0, violations 0, program/erase 0
+
+== core: probe, first two OTP reads corrupted (SPEC 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 107 cycles, return 0, violations 0, program/erase 0
+
+== core: probe, table never valid (SPEC 3.3, 8)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+-- 125 cycles, return -74, violations 0, program/erase 0
+
+== core: probe, bus error at operation 1 (SPEC 3.2, 3.3)
+C ff
+W
+C 38
+W
+-- 4 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 2 (SPEC 3.2, 3.3)
+C ff
+W
+C ff
+W
+C 38
+W
+-- 6 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 3 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+C ff
+W
+C 38
+W
+-- 9 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 4 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+C ff
+W
+C 38
+W
+-- 10 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 5 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C ff
+W
+C 38
+W
+-- 11 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 6 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C ff
+W
+C 38
+W
+-- 12 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 7 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C ff
+W
+C 38
+W
+-- 13 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 8 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C ff
+W
+C 38
+W
+-- 14 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 9 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C ff
+W
+C 38
+W
+-- 15 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 10 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+C ff
+W
+C 38
+W
+-- 24 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 11 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C 38
+W
+-- 23 cycles, return -110, violations 1, program/erase 0
+
+== core: probe, bus error at operation 12 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+-- 23 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 13 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+-- 25 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, bus error at operation 19 (SPEC 3.2, 3.3)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+-- 37 cycles, return -110, violations 0, program/erase 0
+
+== core: write level 0 (SPEC 5)
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 1 (SPEC 5)
+C 36
+A cc
+O 56
+C 16
+C 36
+A bf
+O 58
+C 16
+C 36
+A aa
+O 5a
+C 16
+C 36
+A ab
+O 5c
+C 16
+C 36
+A cd
+O 5e
+C 16
+C 36
+A ad
+O 60
+C 16
+C 36
+A ae
+O 62
+C 16
+C 36
+A af
+O 64
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 2 (SPEC 5)
+C 36
+A cc
+O 54
+C 16
+C 36
+A bf
+O 55
+C 16
+C 36
+A aa
+O 56
+C 16
+C 36
+A ab
+O 57
+C 16
+C 36
+A cd
+O 58
+C 16
+C 36
+A ad
+O 59
+C 16
+C 36
+A ae
+O 5a
+C 16
+C 36
+A af
+O 5b
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 3 (SPEC 5)
+C 36
+A cc
+O 52
+C 16
+C 36
+A bf
+O 52
+C 16
+C 36
+A aa
+O 52
+C 16
+C 36
+A ab
+O 52
+C 16
+C 36
+A cd
+O 52
+C 16
+C 36
+A ad
+O 52
+C 16
+C 36
+A ae
+O 52
+C 16
+C 36
+A af
+O 52
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 4 (SPEC 5)
+C 36
+A cc
+O 50
+C 16
+C 36
+A bf
+O 4f
+C 16
+C 36
+A aa
+O 4e
+C 16
+C 36
+A ab
+O 4d
+C 16
+C 36
+A cd
+O 4c
+C 16
+C 36
+A ad
+O 4b
+C 16
+C 36
+A ae
+O 4a
+C 16
+C 36
+A af
+O 49
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 5 (SPEC 5)
+C 36
+A cc
+O 4e
+C 16
+C 36
+A bf
+O 4c
+C 16
+C 36
+A aa
+O 4a
+C 16
+C 36
+A ab
+O 48
+C 16
+C 36
+A cd
+O 46
+C 16
+C 36
+A ad
+O 44
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 40
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 6 (SPEC 5)
+C 36
+A cc
+O 4c
+C 16
+C 36
+A bf
+O 49
+C 16
+C 36
+A aa
+O 46
+C 16
+C 36
+A ab
+O 43
+C 16
+C 36
+A cd
+O 40
+C 16
+C 36
+A ad
+O 3d
+C 16
+C 36
+A ae
+O 3a
+C 16
+C 36
+A af
+O 37
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 7 (SPEC 5)
+C 36
+A cc
+O 4a
+C 16
+C 36
+A bf
+O 46
+C 16
+C 36
+A aa
+O 42
+C 16
+C 36
+A ab
+O 3e
+C 16
+C 36
+A cd
+O 3a
+C 16
+C 36
+A ad
+O 36
+C 16
+C 36
+A ae
+O 32
+C 16
+C 36
+A af
+O 2e
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== core: write level 8 (refused)
+-- 0 cycles, return -22, violations 0, program/erase 0
+
+== core: restore defaults from level 7 (SPEC 5.2)
+C ff
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 34 cycles, return 0, violations 0, program/erase 0
+
+== core: level 2 write fails at its operation 4, then restore (SPEC 5.2)
+-- write returned -110
+C 36
+A cc
+O 54
+C 16
+C 36
+A bf
+O 55
+C ff
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 41 cycles, return 0, violations 0, program/erase 0
+
+== core: register read-back (SPEC 7)
+C 37
+A cc
+I 1
+C 37
+A bf
+I 1
+C 37
+A aa
+I 1
+C 37
+A ab
+I 1
+C 37
+A cd
+I 1
+C 37
+A ad
+I 1
+C 37
+A ae
+I 1
+C 37
+A af
+I 1
+-- 24 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): init, valid table
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 57 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(1)
+C 36
+A cc
+O 56
+C 16
+C 36
+A bf
+O 58
+C 16
+C 36
+A aa
+O 5a
+C 16
+C 36
+A ab
+O 5c
+C 16
+C 36
+A cd
+O 5e
+C 16
+C 36
+A ad
+O 60
+C 16
+C 36
+A ae
+O 62
+C 16
+C 36
+A af
+O 64
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(2)
+C 36
+A cc
+O 54
+C 16
+C 36
+A bf
+O 55
+C 16
+C 36
+A aa
+O 56
+C 16
+C 36
+A ab
+O 57
+C 16
+C 36
+A cd
+O 58
+C 16
+C 36
+A ad
+O 59
+C 16
+C 36
+A ae
+O 5a
+C 16
+C 36
+A af
+O 5b
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(3)
+C 36
+A cc
+O 52
+C 16
+C 36
+A bf
+O 52
+C 16
+C 36
+A aa
+O 52
+C 16
+C 36
+A ab
+O 52
+C 16
+C 36
+A cd
+O 52
+C 16
+C 36
+A ad
+O 52
+C 16
+C 36
+A ae
+O 52
+C 16
+C 36
+A af
+O 52
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(4)
+C 36
+A cc
+O 50
+C 16
+C 36
+A bf
+O 4f
+C 16
+C 36
+A aa
+O 4e
+C 16
+C 36
+A ab
+O 4d
+C 16
+C 36
+A cd
+O 4c
+C 16
+C 36
+A ad
+O 4b
+C 16
+C 36
+A ae
+O 4a
+C 16
+C 36
+A af
+O 49
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(5)
+C 36
+A cc
+O 4e
+C 16
+C 36
+A bf
+O 4c
+C 16
+C 36
+A aa
+O 4a
+C 16
+C 36
+A ab
+O 48
+C 16
+C 36
+A cd
+O 46
+C 16
+C 36
+A ad
+O 44
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 40
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(6)
+C 36
+A cc
+O 4c
+C 16
+C 36
+A bf
+O 49
+C 16
+C 36
+A aa
+O 46
+C 16
+C 36
+A ab
+O 43
+C 16
+C 36
+A cd
+O 40
+C 16
+C 36
+A ad
+O 3d
+C 16
+C 36
+A ae
+O 3a
+C 16
+C 36
+A af
+O 37
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(7)
+C 36
+A cc
+O 4a
+C 16
+C 36
+A bf
+O 46
+C 16
+C 36
+A aa
+O 42
+C 16
+C 36
+A ab
+O 3e
+C 16
+C 36
+A cd
+O 3a
+C 16
+C 36
+A ad
+O 36
+C 16
+C 36
+A ae
+O 32
+C 16
+C 36
+A af
+O 2e
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(0)
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(1)
+C 36
+A cc
+O 56
+C 16
+C 36
+A bf
+O 58
+C 16
+C 36
+A aa
+O 5a
+C 16
+C 36
+A ab
+O 5c
+C 16
+C 36
+A cd
+O 5e
+C 16
+C 36
+A ad
+O 60
+C 16
+C 36
+A ae
+O 62
+C 16
+C 36
+A af
+O 64
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(0)
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(8)
+-- 0 cycles, return -22, violations 0, program/erase 0
+
+== u-boot (R/B#): setup_read_retry(-1)
+-- 0 cycles, return -22, violations 0, program/erase 0
+
+== u-boot (R/B#): quiesce from level 5
+C ff
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 34 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): quiesce at level 0
+C ff
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 34 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (R/B#): init, table never valid, then quiesce
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+-- 125 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): init, valid table
+C ff
+W
+C 70
+I 1
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 70
+I 1
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 61 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(1)
+C 36
+A cc
+O 56
+C 16
+C 36
+A bf
+O 58
+C 16
+C 36
+A aa
+O 5a
+C 16
+C 36
+A ab
+O 5c
+C 16
+C 36
+A cd
+O 5e
+C 16
+C 36
+A ad
+O 60
+C 16
+C 36
+A ae
+O 62
+C 16
+C 36
+A af
+O 64
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(2)
+C 36
+A cc
+O 54
+C 16
+C 36
+A bf
+O 55
+C 16
+C 36
+A aa
+O 56
+C 16
+C 36
+A ab
+O 57
+C 16
+C 36
+A cd
+O 58
+C 16
+C 36
+A ad
+O 59
+C 16
+C 36
+A ae
+O 5a
+C 16
+C 36
+A af
+O 5b
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(3)
+C 36
+A cc
+O 52
+C 16
+C 36
+A bf
+O 52
+C 16
+C 36
+A aa
+O 52
+C 16
+C 36
+A ab
+O 52
+C 16
+C 36
+A cd
+O 52
+C 16
+C 36
+A ad
+O 52
+C 16
+C 36
+A ae
+O 52
+C 16
+C 36
+A af
+O 52
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(4)
+C 36
+A cc
+O 50
+C 16
+C 36
+A bf
+O 4f
+C 16
+C 36
+A aa
+O 4e
+C 16
+C 36
+A ab
+O 4d
+C 16
+C 36
+A cd
+O 4c
+C 16
+C 36
+A ad
+O 4b
+C 16
+C 36
+A ae
+O 4a
+C 16
+C 36
+A af
+O 49
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(5)
+C 36
+A cc
+O 4e
+C 16
+C 36
+A bf
+O 4c
+C 16
+C 36
+A aa
+O 4a
+C 16
+C 36
+A ab
+O 48
+C 16
+C 36
+A cd
+O 46
+C 16
+C 36
+A ad
+O 44
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 40
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(6)
+C 36
+A cc
+O 4c
+C 16
+C 36
+A bf
+O 49
+C 16
+C 36
+A aa
+O 46
+C 16
+C 36
+A ab
+O 43
+C 16
+C 36
+A cd
+O 40
+C 16
+C 36
+A ad
+O 3d
+C 16
+C 36
+A ae
+O 3a
+C 16
+C 36
+A af
+O 37
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(7)
+C 36
+A cc
+O 4a
+C 16
+C 36
+A bf
+O 46
+C 16
+C 36
+A aa
+O 42
+C 16
+C 36
+A ab
+O 3e
+C 16
+C 36
+A cd
+O 3a
+C 16
+C 36
+A ad
+O 36
+C 16
+C 36
+A ae
+O 32
+C 16
+C 36
+A af
+O 2e
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(0)
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(1)
+C 36
+A cc
+O 56
+C 16
+C 36
+A bf
+O 58
+C 16
+C 36
+A aa
+O 5a
+C 16
+C 36
+A ab
+O 5c
+C 16
+C 36
+A cd
+O 5e
+C 16
+C 36
+A ad
+O 60
+C 16
+C 36
+A ae
+O 62
+C 16
+C 36
+A af
+O 64
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(0)
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 32 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(8)
+-- 0 cycles, return -22, violations 0, program/erase 0
+
+== u-boot (no R/B#): setup_read_retry(-1)
+-- 0 cycles, return -22, violations 0, program/erase 0
+
+== u-boot (no R/B#): quiesce from level 5
+C ff
+W
+C 70
+I 1
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 36 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): quiesce at level 0
+C ff
+W
+C 70
+I 1
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 36 cycles, return 0, violations 0, program/erase 0
+
+== u-boot (no R/B#): init, table never valid, then quiesce
+C ff
+W
+C 70
+I 1
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 70
+I 1
+C 38
+W
+C ff
+W
+C 70
+I 1
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 70
+I 1
+C 38
+W
+C ff
+W
+C 70
+I 1
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 70
+I 1
+C 38
+W
+C ff
+W
+C 70
+I 1
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 70
+I 1
+C 38
+W
+C ff
+W
+C 70
+I 1
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 70
+I 1
+C 38
+W
+-- 145 cycles, return 0, violations 0, program/erase 0
+

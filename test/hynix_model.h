@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * Bus-level model of the H27UCG8T2ATR parameter registers, the OTP page and
  * page reads, for tests only. It accepts NAND bus cycles (hynix_rr_cycle)
@@ -81,6 +81,14 @@ void hm_init(struct hm_chip *c, const u8 *otp_hdr_and_table,
 	     const u8 *power_on);
 int hm_cycle(struct hm_chip *c, const struct hynix_rr_cycle *cy, u8 *din);
 int hm_exec_op(struct hm_chip *c, const struct hynix_rr_op *op, u8 *buf);
+
+/*
+ * One logged cycle as text for the wire traces: "C xx" command latch,
+ * "A xx" address latch, "O xx" data byte to the chip, "I n" n data bytes
+ * from the chip, "W" wait for ready.
+ */
+#define HM_CYCLE_STR_MAX	16
+int hm_cycle_str(const struct hynix_rr_cycle *cy, char *buf, size_t size);
 
 /* level whose OTP row the registers hold, or -1 */
 int hm_level(const struct hm_chip *c, const struct hynix_rr_table *t);

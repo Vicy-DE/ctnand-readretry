@@ -1,15 +1,13 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /* Bus-level chip model for tests; see hynix_model.h for the assumptions. */
 #ifdef __KERNEL__
 #include <linux/errno.h>
 #include <linux/kernel.h>
 #include <linux/string.h>
-#define hm_snprintf snprintf
 #else
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#define hm_snprintf snprintf
 #endif
 
 #include "hynix_model.h"
@@ -17,9 +15,9 @@
 static void violation(struct hm_chip *c, const char *what, u8 byte)
 {
 	c->violations++;
-	hm_snprintf(c->last_violation, sizeof(c->last_violation),
-		    "%s (byte %02x, state %d, cycle %u)", what, byte, c->st,
-		    c->ncycles);
+	snprintf(c->last_violation, sizeof(c->last_violation),
+		 "%s (byte %02x, state %d, cycle %u)", what, byte, c->st,
+		 c->ncycles);
 	if (!c->first_violation[0])
 		memcpy(c->first_violation, c->last_violation,
 		       sizeof(c->first_violation));
@@ -323,6 +321,24 @@ int hm_exec_op(struct hm_chip *c, const struct hynix_rr_op *op, u8 *buf)
 	for (i = 0; i < n; i++)
 		hm_cycle(c, &cy[i], cy[i].type == HYNIX_RR_CY_DIN ? buf : NULL);
 	return 0;
+}
+
+int hm_cycle_str(const struct hynix_rr_cycle *cy, char *buf, size_t size)
+{
+	switch (cy->type) {
+	case HYNIX_RR_CY_CMD:
+		return snprintf(buf, size, "C %02x", cy->byte);
+	case HYNIX_RR_CY_ADDR:
+		return snprintf(buf, size, "A %02x", cy->byte);
+	case HYNIX_RR_CY_DOUT:
+		return snprintf(buf, size, "O %02x", cy->byte);
+	case HYNIX_RR_CY_DIN:
+		return snprintf(buf, size, "I %u", cy->len);
+	case HYNIX_RR_CY_WAIT:
+		return snprintf(buf, size, "W");
+	default:
+		return snprintf(buf, size, "? %u", cy->type);
+	}
 }
 
 int hm_level(const struct hm_chip *c, const struct hynix_rr_table *t)

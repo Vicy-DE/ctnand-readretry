@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef SHIM_DELAY_H
 #define SHIM_DELAY_H
 void udelay(unsigned long us);	/* the test feeds a bus WAIT */

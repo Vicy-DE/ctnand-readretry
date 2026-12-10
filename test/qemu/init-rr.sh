@@ -35,8 +35,16 @@ readpage() { dd if=/dev/mtd2 bs=8192 skip=$(($1 - 2048)) count=1 of=/dev/null 2>
 readsub() { dd if=/dev/mtd2 bs=1024 skip=$((($1 - 2048) * 8)) count=1 of=/dev/null 2>/dev/null; }
 ecc_failures() { cat /sys/class/mtd/mtd2/ecc_failures; }
 
-sim_load() { insmod $M/simsunxi.ko "$@" || bad "insmod simsunxi $*"; }
-sim_unload() { rmmod simsunxi || bad "rmmod simsunxi"; }
+sim_load() { SIMARGS="${*:-defaults}"; insmod $M/simsunxi.ko "$@" || bad "insmod simsunxi $*"; }
+# every bus cycle the simulated chip has seen since simsunxi was loaded; the
+# host runner collects the RRTRACE lines and compares them with the golden file
+TRACES=0
+trace() {
+	TRACES=$((TRACES + 1))
+	echo "RRTRACE == simsunxi instance $TRACES: $SIMARGS"
+	sed 's/^/RRTRACE /' $SIM/trace
+}
+sim_unload() { trace; rmmod simsunxi || bad "rmmod simsunxi"; }
 rr_load() { insmod $M/ctnand_rr.ko "$@" || bad "insmod ctnand_rr $*"; }
 rr_unload() { rmmod ctnand_rr || bad "rmmod ctnand_rr"; }
 sim_clean() {
@@ -191,6 +199,7 @@ sim_load
 rr_load probe_only=1
 echo 6 >$RR/force_level
 eq "level 6 before reboot" "$(sim level)" 6
+trace	# what follows is printed by simsunxi's reboot notifier
 
 echo
 if [ "$FAILS" = 0 ]; then

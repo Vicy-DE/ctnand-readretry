@@ -1,16 +1,20 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-or-later
+#
 # Apply P6 to a copy of u-boot-2023.01 (no fuzz) and build Cubietruck_defconfig
 # (which has CONFIG_NAND_SUNXI=y in this tree, so the option defaults to y)
-# three times: unchanged defconfig, option forced on, option off. Reports
-# compiler warnings in the touched files and checks the symbols in u-boot.
+# three times: unchanged defconfig, option forced on, option off. Fails on a
+# compiler warning in a touched file and checks the symbols in u-boot.
 #
-# Usage: uboot/build-check.sh [UBOOT_TREE]     (WORK defaults to $TMPDIR)
+# Usage: uboot/build-check.sh [UBOOT_TREE]
+#   PATCH  patch to check (default: the one next to this script)
+#   WORK   scratch directory (default: under $TMPDIR)
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 TREE=${1:-$(cd "$HERE/../../.." && pwd)/u-boot-2023.01}
 WORK=${WORK:-${TMPDIR:-/tmp}/ctnand_rr-uboot-build}
-PATCH=$HERE/P6-hynix-h27ucg8t2atr-read-retry.patch
+PATCH=${PATCH:-$HERE/P6-hynix-h27ucg8t2atr-read-retry.patch}
 CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
 JOBS=${JOBS:-$(nproc)}
 TOUCHED='hynix_rr|nand_hynix|nand_base|sunxi_nand|board/sunxi/board|nand\.h|rawnand\.h'
@@ -44,7 +48,10 @@ build() { # tag enable(y/n)
 	local mrc=$?
 	set -e
 	echo "   make exit $mrc"
-	echo "   warnings in touched files: $(grep -E 'warning:' "$log" | grep -cE "$TOUCHED" || true)"
+	local nwarn
+	nwarn=$(grep -E 'warning:' "$log" | grep -cE "$TOUCHED" || true)
+	echo "   warnings in touched files: $nwarn"
+	[ "$nwarn" = 0 ] || rc=1
 	grep -E 'warning:|error:' "$log" | grep -E "$TOUCHED" | sed 's/^/   /' || true
 	echo "   warnings, whole build: $(grep -c 'warning:' "$log" || true)"
 	if [ -f "$o/u-boot" ]; then

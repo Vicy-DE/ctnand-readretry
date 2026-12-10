@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0
+# SPDX-License-Identifier: GPL-2.0-or-later
 # TEST ONLY. Built by test/qemu/run-rr-test.sh from a flat copy of
 # simsunxi_main.c, ../../hynix_model.[ch], ../../sunxi_nfc_model.[ch] and
 # ../../../hynix_rr.[ch].

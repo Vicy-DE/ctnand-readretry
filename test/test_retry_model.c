@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Model test: the command sequences against the bus model, the OTP probe,
  * and the retry-level stepping as driven by the NAND core.
@@ -10,9 +10,9 @@
  * after the page go back to mode 0; any negative return ends the loop
  * without going back to mode 0.
  *
- * hook() and wrapped_read() mirror what ctnand_rr_main.c does around the
- * shared core: write the level through hynix_rr_write_level(), account with
- * hynix_rr_note_set() / hynix_rr_note_read(), and queue the stale-level
+ * hook(), wrapped_read() and run_restore() mirror what ctnand_rr_main.c does
+ * around the shared core: set the level through hynix_rr_setup_read_retry(),
+ * report each read with hynix_rr_note_read(), and queue the stale-level
  * restore on an abort.
  */
 #include <errno.h>
@@ -129,8 +129,7 @@ static int hook(struct rig *r, int level)
 
 	if (r->nlevels_set < 64)
 		r->levels_set[r->nlevels_set++] = level;
-	ret = hynix_rr_write_level(&r->io, &r->t, level);
-	hynix_rr_note_set(&r->st, level, ret == 0, HYNIX_RR_BY_CORE);
+	ret = hynix_rr_setup_read_retry(&r->io, &r->t, &r->st, level);
 	if (ret)
 		r->restore_queued = true;
 	return ret;
@@ -182,7 +181,7 @@ read_retry:
 	return max_bitflips;
 }
 
-/* ctnand_rr_main.c: ctrr_stale_work(), runs once the core released the chip */
+/* ctnand_rr_main.c: ctrr_restore_fn(), runs once the core released the chip */
 static void run_restore(struct rig *r)
 {
 	int ret;
@@ -592,6 +591,88 @@ static void test_out_of_order(void)
 	CHECK(s.st.stale_restores == 0, "un-forcing is not a stale restore");
 }
 
+/*
+ * hynix_rr_setup_read_retry() does not write a level the chip is known to
+ * hold, and writes in every other case.
+ */
+static void test_skip_same_level(void)
+{
+	struct rig r;
+	unsigned int calls;
+	int ret;
+
+	/*
+	 * The one case the core can produce: a read error at level 1, then
+	 * the next failing page before the restore has run.
+	 */
+	rig_init(&r, 0x73);
+	enable(&r);
+	r.good_mask[3] = 0x10;
+	r.fail_read_at = 1;		/* reads: L0, L1(err) */
+	ret = core_read(&r, 3, 1);
+	CHECK(ret == -EIO && r.st.level == 1 && r.st.stale,
+	      "skip: read error left the chip at level 1 (%d)", ret);
+	r.fail_read_at = -1;
+	r.good_mask[4] = 0x04;		/* decodes at level 2 only */
+	calls = r.exec_calls;
+	r.nlevels_set = 0;
+	ret = core_read(&r, 4, 1);
+	CHECK(ret == 3, "skip: next page recovered (%d)", ret);
+	CHECK(r.nlevels_set == 3 && r.levels_set[0] == 1 &&
+	      r.levels_set[1] == 2 && r.levels_set[2] == 0,
+	      "skip: core stepped 1, 2, 0");
+	CHECK(r.exec_calls - calls == 2 * HYNIX_RR_SET_LEVEL_OPS,
+	      "skip: level 1 not written again, 2 and 0 written (%u ops)",
+	      r.exec_calls - calls);
+	CHECK(r.st.st.set_skipped == 1, "skip: counted");
+	CHECK(r.st.st.sequences == 2 && r.st.st.recovered_at[2] == 1 &&
+	      r.st.st.stale_reads == 1, "skip: accounted like a written level");
+	CHECK(hm_level(&r.chip, &r.table) == 0 && r.st.level == 0 && !r.st.stale,
+	      "skip: chip and state at level 0");
+	run_restore(&r);
+	CHECK(r.exec_calls - calls == 2 * HYNIX_RR_SET_LEVEL_OPS,
+	      "skip: the queued restore finds level 0 and sends nothing");
+	check_invariants(&r, "skip");
+
+	/* after a failed write the level is unknown: always written */
+	rig_init(&r, 0x74);
+	enable(&r);
+	r.fail_exec_at = r.exec_calls + 4;	/* third register's 36h frame */
+	r.fail_exec_err = -EIO;
+	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 3);
+	CHECK(ret == -EIO && r.st.level == HYNIX_RR_LEVEL_UNKNOWN,
+	      "skip: failed write makes the level unknown");
+	calls = r.exec_calls;
+	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 3);
+	CHECK(ret == 0 && r.exec_calls - calls == HYNIX_RR_SET_LEVEL_OPS &&
+	      hm_level(&r.chip, &r.table) == 3 && r.st.st.set_skipped == 0,
+	      "skip: level written when the level is unknown");
+	calls = r.exec_calls;
+	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 3);
+	CHECK(ret == 0 && r.exec_calls == calls && r.st.st.set_skipped == 1 &&
+	      hm_level(&r.chip, &r.table) == 3,
+	      "skip: the same level again is not written");
+
+	/* out of range: refused, nothing sent, state untouched */
+	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, HYNIX_RR_LEVELS);
+	CHECK(ret == -EINVAL && r.exec_calls == calls && r.st.level == 3,
+	      "skip: level 8 refused");
+	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, -1);
+	CHECK(ret == -EINVAL && r.exec_calls == calls && r.st.level == 3,
+	      "skip: level -1 refused");
+
+	/* a restore is always sent in full, also at level 0 (SPEC §5.2) */
+	ret = hynix_rr_setup_read_retry(&r.io, &r.t, &r.st, 0);
+	CHECK(ret == 0 && r.st.level == 0, "skip: back to level 0");
+	calls = r.exec_calls;
+	ret = hynix_rr_restore_defaults(&r.io, &r.t);
+	CHECK(ret == 0 && r.exec_calls - calls == 1 + HYNIX_RR_SET_LEVEL_OPS,
+	      "skip: restore at level 0 still sends FFh and level 0 (%u ops)",
+	      r.exec_calls - calls);
+	CHECK(r.chip.violations == 0 && r.chip.program_erase == 0,
+	      "skip: clean bus (%s)", r.chip.last_violation);
+}
+
 static unsigned int rnd_state = 777;
 
 static unsigned int rnd(void)
@@ -675,6 +756,7 @@ int main(void)
 	test_io_error_abort();
 	test_set_error_abort();
 	test_out_of_order();
+	test_skip_same_level();
 	test_random();
 	return test_report("test_retry_model");
 }

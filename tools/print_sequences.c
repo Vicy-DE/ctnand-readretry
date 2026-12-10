@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * Print every bus cycle the read-retry code can send, from the same tables
  * the module and the U-Boot patch use. For reviewing a bench step:
@@ -60,7 +60,7 @@ int main(int argc, char **argv)
 		for (i = 0; i < HYNIX_RR_REGS; i++)
 			t.val[l][i] = (u8)(0x10 * l + i);	/* placeholders */
 	if (argc > 1) {
-		u8 raw[HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES];
+		u8 raw[HYNIX_RR_RAW_BYTES];
 		struct hynix_rr_parse_info info;
 		FILE *f = fopen(argv[1], "rb");
 
@@ -69,7 +69,7 @@ int main(int argc, char **argv)
 			return 2;
 		}
 		fclose(f);
-		if (hynix_rr_parse(raw, raw + 2, &t, &info) != HYNIX_RR_TABLE_OK) {
+		if (hynix_rr_parse(raw, raw + HYNIX_RR_HDR_BYTES, &t, &info) != HYNIX_RR_TABLE_OK) {
 			fprintf(stderr, "table invalid: %s (intact %02x)\n",
 				hynix_rr_verdict_str(info.verdict), info.intact_mask);
 			return 1;
@@ -96,13 +96,8 @@ int main(int argc, char **argv)
 	}
 
 	printf("\n== Restore defaults (SPEC 5.2): RESET, then level 0\n");
-	{
-		static const struct hynix_rr_op reset = {
-			.type = HYNIX_RR_OP_RESET, .cmd = HYNIX_RR_CMD_RESET,
-		};
-		print_op(1, &reset);
-		printf("     ... then the 16 operations of level 0\n");
-	}
+	print_op(1, &hynix_rr_reset_op);
+	printf("     ... then the 16 operations of level 0\n");
 
 	printf("\n== Register read-back, only with readback=1 (SPEC 7)\n");
 	n = hynix_rr_build_get_regs(ops);

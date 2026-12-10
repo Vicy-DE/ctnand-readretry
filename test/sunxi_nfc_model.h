@@ -1,4 +1,4 @@
-/* SPDX-License-Identifier: GPL-2.0 */
+/* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
  * TEST ONLY: what the A10/A20 NAND controller puts on the bus for one
  * NFC_REG_CMD write. Order: CMD1, address cycles, then for reads CMD2

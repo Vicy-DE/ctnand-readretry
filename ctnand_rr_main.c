@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0
+// SPDX-License-Identifier: GPL-2.0-or-later
 /*
  * ctnand_rr: read-retry for the SK Hynix H27UCG8T2ATR-BC behind sunxi_nand,
  * installed after probe into an unmodified kernel (Debian 6.12 armmp,
@@ -21,8 +21,10 @@
  * Locking order: mtd_table_mutex (MTD notifier context) -> ctrr.lock ->
  * chip->lock -> chip->controller->lock. The last two are taken like
  * nand_get_device() does. setup_read_retry() and the ECC read wrappers are
- * called by the core with both chip locks held; the counters in ctrr.rr are
- * only changed under chip->lock.
+ * called by the core with both chip locks held; the level and the counters
+ * in ctrr.rr are only changed under chip->lock.
+ *
+ * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
@@ -36,15 +38,13 @@
 #include <linux/printk.h>
 #include <linux/reboot.h>
 #include <linux/seq_file.h>
-#include <linux/sizes.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/workqueue.h>
 
 #include "hynix_rr.h"
 
-#define CTRR_DRIVER	"sunxi_nand"	/* the only controller analysed */
-#define CTRR_RAW_BYTES	(HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES)
+#define CTRR_DRIVER	"sunxi_nand"	/* the only controller analysed (SPEC §9.1) */
 
 static char *mtd_sel = "";
 module_param_named(mtd, mtd_sel, charp, 0444);
@@ -109,8 +109,13 @@ static struct ctrr {
 
 /* --- chip access ---------------------------------------------------------- */
 
-/* nand_get_device(): chip->lock, then the controller lock */
-static int ctrr_lock_chip(struct nand_chip *chip, bool even_if_suspended)
+/*
+ * Take the chip for a transaction of our own, like the core's
+ * nand_get_device() does: chip->lock, then the controller lock, then select
+ * the (only) target. A suspended chip is refused with -EBUSY unless
+ * @even_if_suspended, which is for the final restore only.
+ */
+static int ctrr_claim_chip(struct nand_chip *chip, bool even_if_suspended)
 {
 	mutex_lock(&chip->lock);
 	if (chip->suspended && !even_if_suspended) {
@@ -118,11 +123,13 @@ static int ctrr_lock_chip(struct nand_chip *chip, bool even_if_suspended)
 		return -EBUSY;
 	}
 	mutex_lock(&chip->controller->lock);
+	nand_select_target(chip, 0);
 	return 0;
 }
 
-static void ctrr_unlock_chip(struct nand_chip *chip)
+static void ctrr_release_chip(struct nand_chip *chip)
 {
+	nand_deselect_target(chip);
 	mutex_unlock(&chip->controller->lock);
 	mutex_unlock(&chip->lock);
 }
@@ -132,7 +139,7 @@ static void ctrr_unlock_chip(struct nand_chip *chip)
  * of a type always go into one operation, and an operation never has a
  * command after an address or data cycle unless it also starts with one:
  * sunxi_nfc_exec_subop() puts the first command it meets into CMD1, which
- * the controller sends before the address (SPEC §9).
+ * the controller sends before the address (SPEC §9.1).
  */
 static unsigned int ctrr_build_instrs(struct nand_chip *chip,
 				      const struct hynix_rr_op *op, u8 *buf,
@@ -210,7 +217,8 @@ static struct hynix_rr_io ctrr_io(struct nand_chip *chip)
 
 /*
  * Ask the controller, without touching the bus, whether it accepts every
- * operation type this module can send (exec_op with check_only).
+ * operation type this module can send (exec_op with check_only). The 37h
+ * read-back comes last and is only asked for with readback=1.
  */
 static int ctrr_preflight(struct nand_chip *chip)
 {
@@ -238,19 +246,26 @@ static int ctrr_preflight(struct nand_chip *chip)
 
 /* --- hooks called by the NAND core (both chip locks held) --------------- */
 
+/*
+ * The core does not go back to mode 0 when a read or a register write fails
+ * inside a retry sequence. Have the restore work do it as soon as the core
+ * has released the chip (SPEC §5.2).
+ */
+static void ctrr_queue_restore(unsigned long delay)
+{
+	mod_delayed_work(system_wq, &ctrr.restore_work, delay);
+}
+
 static int ctrr_setup_read_retry(struct nand_chip *chip, int level)
 {
 	struct hynix_rr_io io = ctrr_io(chip);
 	int ret;
 
-	if (level < 0 || level >= HYNIX_RR_LEVELS)
-		return -EINVAL;
-	ret = hynix_rr_write_level(&io, &ctrr.table, level);
-	hynix_rr_note_set(&ctrr.rr, level, !ret, HYNIX_RR_BY_CORE);
+	ret = hynix_rr_setup_read_retry(&io, &ctrr.table, &ctrr.rr, level);
 	if (ret) {
-		pr_err_ratelimited("writing level %d failed (%d), level 0 will be restored\n",
+		pr_err_ratelimited("setting level %d failed (%d), level 0 will be restored\n",
 				   level, ret);
-		mod_delayed_work(system_wq, &ctrr.restore_work, 0);
+		ctrr_queue_restore(0);
 	}
 	return ret;
 }
@@ -274,7 +289,7 @@ static void ctrr_note_read(struct nand_chip *chip, int ret,
 		r = HYNIX_RR_READ_OK;
 	hynix_rr_note_read(&ctrr.rr, r);
 	if (r == HYNIX_RR_READ_IO_ERR && ctrr.rr.stale)
-		mod_delayed_work(system_wq, &ctrr.restore_work, 0);
+		ctrr_queue_restore(0);
 }
 
 static int ctrr_read_page(struct nand_chip *chip, u8 *buf, int oob_required,
@@ -297,7 +312,7 @@ static int ctrr_read_subpage(struct nand_chip *chip, u32 offs, u32 len,
 	return ret;
 }
 
-/* call with both chip locks held */
+/* call with the chip claimed */
 static void ctrr_install(struct nand_chip *chip)
 {
 	hynix_rr_state_init(&ctrr.rr);
@@ -310,7 +325,10 @@ static void ctrr_install(struct nand_chip *chip)
 	chip->read_retries = HYNIX_RR_LEVELS;
 }
 
-/* call with both chip locks held */
+/*
+ * Call with the chip claimed. Each pointer is only put back if it is still
+ * ours; anything else would mean a second user patched the chip after us.
+ */
 static void ctrr_uninstall(struct nand_chip *chip)
 {
 	chip->read_retries = 0;
@@ -330,24 +348,25 @@ static void ctrr_uninstall(struct nand_chip *chip)
 	}
 }
 
-/* call with both chip locks held; the target must not be selected */
-static int ctrr_restore_locked(struct nand_chip *chip)
+/*
+ * A level written by the module itself, not by the core: SPEC §5.2 restore
+ * for level 0 (always sent, whatever level is tracked), a plain level write
+ * otherwise (force_level). Call with the chip claimed.
+ */
+static int ctrr_write_level(struct nand_chip *chip, unsigned int level)
 {
 	struct hynix_rr_io io = ctrr_io(chip);
 	int ret;
 
-	nand_select_target(chip, 0);
-	ret = hynix_rr_restore_defaults(&io, &ctrr.table);
-	nand_deselect_target(chip);
-	hynix_rr_note_set(&ctrr.rr, 0, !ret, HYNIX_RR_BY_MODULE);
+	if (level)
+		ret = hynix_rr_write_level(&io, &ctrr.table, level);
+	else
+		ret = hynix_rr_restore_defaults(&io, &ctrr.table);
+	hynix_rr_note_set(&ctrr.rr, level, !ret, HYNIX_RR_BY_MODULE);
 	return ret;
 }
 
-/*
- * The core returns without going back to mode 0 when a read or a register
- * write fails inside a retry sequence. This work runs once the core has
- * released the chip and writes level 0.
- */
+/* Queued by ctrr_queue_restore(); runs once the core has released the chip */
 static void ctrr_restore_fn(struct work_struct *work)
 {
 	struct nand_chip *chip = READ_ONCE(ctrr.chip);
@@ -355,20 +374,21 @@ static void ctrr_restore_fn(struct work_struct *work)
 
 	if (!chip)
 		return;
-	if (ctrr_lock_chip(chip, false)) {
-		/* suspended: try again later */
-		mod_delayed_work(system_wq, &ctrr.restore_work, HZ);
+	if (ctrr_claim_chip(chip, false)) {
+		ctrr_queue_restore(HZ);		/* suspended: try again later */
 		return;
 	}
+	/* nothing to do if a later sequence of the core already ended at 0 */
 	if (chip->ops.setup_read_retry == ctrr_setup_read_retry &&
 	    ctrr.rr.level != 0) {
-		ret = ctrr_restore_locked(chip);
+		ret = ctrr_write_level(chip, 0);
 		if (ret)
-			pr_err("restoring level 0 after an aborted retry failed (%d)\n", ret);
+			pr_err_ratelimited("restoring level 0 after an aborted retry failed (%d)\n",
+					   ret);
 		else
-			pr_warn("restored level 0 after an aborted retry sequence\n");
+			pr_warn_ratelimited("restored level 0 after an aborted retry sequence\n");
 	}
-	ctrr_unlock_chip(chip);
+	ctrr_release_chip(chip);
 }
 
 /* --- binding ---------------------------------------------------------------- */
@@ -407,16 +427,14 @@ static const char *ctrr_identity(struct mtd_info *master)
 		return "not a " CTRR_DRIVER " device";
 	/* sunxi_nand embeds the master mtd_info in a struct nand_chip */
 	chip = mtd_to_nand(master);
-	if (chip->id.len < (int)sizeof(hynix_rr_chip_id) ||
-	    memcmp(chip->id.data, hynix_rr_chip_id, sizeof(hynix_rr_chip_id)))
+	if (!hynix_rr_id_matches(chip->id.data, chip->id.len))
 		return "chip ID is not ad de 94 da 74 c4";
-	if (!chip->parameters.model ||
-	    strncmp(chip->parameters.model, hynix_rr_model_prefix,
-		    strlen(hynix_rr_model_prefix)))
+	if (!hynix_rr_model_matches(chip->parameters.model))
 		return "model is not H27UCG8T2ATR";
 	return NULL;
 }
 
+/* SPEC §1: what must hold before anything is sent to the chip */
 static const char *ctrr_preconditions(struct nand_chip *chip)
 {
 	struct mtd_info *mtd = nand_to_mtd(chip);
@@ -425,8 +443,9 @@ static const char *ctrr_preconditions(struct nand_chip *chip)
 		return "NAND_NEED_SCRAMBLING is not set";
 	if (nanddev_ntargets(&chip->base) != 1)
 		return "more than one target";
-	if (nanddev_bits_per_cell(&chip->base) != 2 || mtd->writesize != SZ_8K ||
-	    mtd->oobsize != 640 || mtd->erasesize != SZ_2M)
+	if (nanddev_bits_per_cell(&chip->base) != 2 ||
+	    !hynix_rr_geometry_matches(mtd->writesize, mtd->oobsize,
+				       mtd->erasesize))
 		return "unexpected geometry";
 	if (!chip->controller || !chip->controller->ops ||
 	    !chip->controller->ops->exec_op)
@@ -451,6 +470,7 @@ static void ctrr_log_table(void)
 			HYNIX_RR_REGS, ctrr.table.val[l]);
 }
 
+/* SPEC §8: say loudly why read-retry stays off, with the evidence */
 static void ctrr_log_refusal(void)
 {
 	const struct hynix_rr_parse_info *pi = &ctrr.probe.info;
@@ -469,6 +489,53 @@ static void ctrr_log_refusal(void)
 }
 
 /*
+ * Read and validate the table, write level 0 and, unless probe_only, install
+ * the hooks (SPEC §3-§5.1). Call with the chip claimed. On failure
+ * ctrr.reason says why and nothing is installed.
+ */
+static int ctrr_probe_chip(struct nand_chip *chip)
+{
+	struct hynix_rr_io io = ctrr_io(chip);
+	int ret;
+
+	ret = ctrr_preflight(chip);
+	if (ret) {
+		ctrr_set_reason("controller rejects a needed operation (%d); nothing was sent",
+				ret);
+		return ret;
+	}
+	if (readback && !hynix_rr_read_regs(&io, ctrr.regs_before))
+		ctrr.have_regs = true;
+
+	ret = hynix_rr_init_chip(&io, ctrr.raw, ctrr.raw + HYNIX_RR_HDR_BYTES,
+				 &ctrr.table, &ctrr.probe);
+	if (ret == -EBADMSG) {
+		ctrr_set_reason("OTP table invalid: %s",
+				hynix_rr_verdict_str(ctrr.probe.info.verdict));
+		return ret;
+	} else if (ret) {
+		ctrr_set_reason("bus error %d during OTP read or level-0 write", ret);
+		return ret;
+	}
+
+	if (readback) {
+		ret = hynix_rr_read_regs(&io, ctrr.regs_after);
+		ctrr.have_regs = ctrr.have_regs && !ret;
+		if (ret || memcmp(ctrr.regs_after, ctrr.table.val[0], HYNIX_RR_REGS)) {
+			ctrr_set_reason("read-back after writing level 0 is %*ph, expected %*ph",
+					HYNIX_RR_REGS, ctrr.regs_after,
+					HYNIX_RR_REGS, ctrr.table.val[0]);
+			return -EIO;
+		}
+	}
+
+	hynix_rr_state_init(&ctrr.rr);
+	if (!probe_only)
+		ctrr_install(chip);
+	return 0;
+}
+
+/*
  * Bind to @mtd (called with mtd_table_mutex and ctrr.lock held). Sends
  * nothing to the chip unless every identity and precondition check passed
  * and the controller accepted every operation type in check-only mode.
@@ -477,28 +544,23 @@ static void ctrr_bind(struct mtd_info *mtd)
 {
 	struct mtd_info *master = mtd_get_master(mtd);
 	bool explicit = mtd_sel && mtd_sel[0];
-	struct hynix_rr_io io;
 	struct nand_chip *chip;
 	const char *why;
-	bool installed = false;
 	int ret;
 
 	why = ctrr_identity(master);
-	if (why) {
-		if (explicit) {
-			snprintf(ctrr.mtd_name, sizeof(ctrr.mtd_name),
-				 "mtd%d '%s'", mtd->index, mtd->name);
-			ctrr_set_reason("%s", why);
-			ctrr.mode = CTRR_REFUSED;
-			pr_err("REFUSED on %s: %s\n", ctrr.mtd_name, why);
-		} else {
-			pr_debug("skipping mtd%d '%s': %s\n", mtd->index, mtd->name, why);
-		}
+	if (why && !explicit) {
+		/* auto-selection: some other device, keep waiting for ours */
+		pr_debug("skipping mtd%d '%s': %s\n", mtd->index, mtd->name, why);
 		return;
 	}
-	chip = mtd_to_nand(master);
 	snprintf(ctrr.mtd_name, sizeof(ctrr.mtd_name), "mtd%d '%s'",
 		 mtd->index, mtd->name);
+	if (why) {
+		ctrr_set_reason("%s", why);
+		goto refuse;
+	}
+	chip = mtd_to_nand(master);
 
 	why = ctrr_preconditions(chip);
 	if (why) {
@@ -510,58 +572,15 @@ static void ctrr_bind(struct mtd_info *mtd)
 		ctrr_set_reason("cannot reference the device (%d)", ret);
 		goto refuse;
 	}
-	ctrr.mtd = mtd;
-
-	if (ctrr_lock_chip(chip, false)) {
-		ctrr.mtd = NULL;
+	if (ctrr_claim_chip(chip, false)) {
 		__put_mtd_device(mtd);
 		ctrr_set_reason("chip is suspended");
 		goto refuse;
 	}
+	ctrr.mtd = mtd;
 	WRITE_ONCE(ctrr.chip, chip);
-	io = ctrr_io(chip);
-	nand_select_target(chip, 0);
-
-	ret = ctrr_preflight(chip);
-	if (ret) {
-		ctrr_set_reason("controller rejects a needed operation (%d); nothing was sent", ret);
-		goto unlock;
-	}
-	if (readback && hynix_rr_read_regs(&io, ctrr.regs_before) == 0)
-		ctrr.have_regs = true;
-
-	ret = hynix_rr_init_chip(&io, ctrr.raw, ctrr.raw + HYNIX_RR_HDR_BYTES,
-				 &ctrr.table, &ctrr.probe);
-	if (ret == -EBADMSG) {
-		ctrr_set_reason("OTP table invalid: %s",
-				hynix_rr_verdict_str(ctrr.probe.info.verdict));
-		goto unlock;
-	} else if (ret) {
-		ctrr_set_reason("bus error %d during OTP read or level-0 write", ret);
-		goto unlock;
-	}
-
-	if (readback) {
-		ret = hynix_rr_read_regs(&io, ctrr.regs_after);
-		ctrr.have_regs = ctrr.have_regs && !ret;
-		if (ret || memcmp(ctrr.regs_after, ctrr.table.val[0], HYNIX_RR_REGS)) {
-			ctrr_set_reason("read-back after writing level 0 is %*ph, expected %*ph",
-					HYNIX_RR_REGS, ctrr.regs_after,
-					HYNIX_RR_REGS, ctrr.table.val[0]);
-			ret = -EIO;
-			goto unlock;
-		}
-	}
-
-	hynix_rr_state_init(&ctrr.rr);
-	if (!probe_only) {
-		ctrr_install(chip);
-		installed = true;
-	}
-unlock:
-	nand_deselect_target(chip);
-	ctrr_unlock_chip(chip);
-
+	ret = ctrr_probe_chip(chip);
+	ctrr_release_chip(chip);
 	if (ret) {
 		WRITE_ONCE(ctrr.chip, NULL);
 		ctrr.mtd = NULL;
@@ -569,7 +588,7 @@ unlock:
 		goto refuse;
 	}
 
-	ctrr.mode = installed ? CTRR_ENABLED : CTRR_PROBED;
+	ctrr.mode = probe_only ? CTRR_PROBED : CTRR_ENABLED;
 	pr_info("%s (master %s, %s): OTP table valid (attempt %u, intact copies %02x, using copy %u)\n",
 		ctrr.mtd_name, master->name, chip->parameters.model,
 		ctrr.probe.attempts, ctrr.probe.info.intact_mask,
@@ -578,11 +597,11 @@ unlock:
 	if (ctrr.have_regs)
 		pr_info("registers before %*ph, after %*ph\n", HYNIX_RR_REGS,
 			ctrr.regs_before, HYNIX_RR_REGS, ctrr.regs_after);
-	if (installed)
+	if (probe_only)
+		pr_warn("probe_only: level 0 written, read-retry NOT enabled\n");
+	else
 		pr_info("read-retry enabled: %d levels, level 0 written\n",
 			HYNIX_RR_LEVELS);
-	else
-		pr_warn("probe_only: level 0 written, read-retry NOT enabled\n");
 	return;
 
 refuse:
@@ -601,11 +620,12 @@ static void ctrr_unbind(bool keep_ref, enum ctrr_mode new_mode)
 	int ret;
 
 	if (chip && (ctrr.mode == CTRR_ENABLED || ctrr.mode == CTRR_PROBED)) {
-		ctrr_lock_chip(chip, true);
+		/* last chance to restore: also on a suspended chip */
+		ctrr_claim_chip(chip, true);
 		if (ctrr.mode == CTRR_ENABLED)
 			ctrr_uninstall(chip);
-		ret = ctrr_restore_locked(chip);
-		ctrr_unlock_chip(chip);
+		ret = ctrr_write_level(chip, 0);
+		ctrr_release_chip(chip);
 		if (ret)
 			pr_err("restoring level 0 failed (%d)\n", ret);
 		else
@@ -740,6 +760,7 @@ static int stats_show(struct seq_file *s, void *unused)
 	seq_printf(s, "io_aborts       %lu\n", st.io_aborts);
 	seq_printf(s, "set_errors      %lu\n", st.set_errors);
 	seq_printf(s, "set_aborts      %lu\n", st.set_aborts);
+	seq_printf(s, "set_skipped     %lu\n", st.set_skipped);
 	seq_printf(s, "stale_reads     %lu\n", st.stale_reads);
 	seq_printf(s, "stale_restores  %lu\n", st.stale_restores);
 	seq_printf(s, "out_of_order    %lu\n", st.out_of_order);
@@ -747,11 +768,13 @@ static int stats_show(struct seq_file *s, void *unused)
 }
 DEFINE_SHOW_ATTRIBUTE(stats);
 
-/* probe_only bench aid: program level N (0 restores) and keep it */
+/*
+ * probe_only bench aid (BENCH-TEST.md step 3): write level N and keep it;
+ * 0 restores. Always written, also when N is the level already set.
+ */
 static ssize_t force_level_write(struct file *f, const char __user *ubuf,
 				 size_t len, loff_t *ppos)
 {
-	struct hynix_rr_io io;
 	struct nand_chip *chip;
 	unsigned int level;
 	int ret;
@@ -768,18 +791,11 @@ static ssize_t force_level_write(struct file *f, const char __user *ubuf,
 		ret = -EPERM;	/* only with probe_only=1 */
 		goto out;
 	}
-	ret = ctrr_lock_chip(chip, false);
+	ret = ctrr_claim_chip(chip, false);
 	if (ret)
 		goto out;
-	io = ctrr_io(chip);
-	nand_select_target(chip, 0);
-	if (level)
-		ret = hynix_rr_write_level(&io, &ctrr.table, level);
-	else
-		ret = hynix_rr_restore_defaults(&io, &ctrr.table);
-	nand_deselect_target(chip);
-	hynix_rr_note_set(&ctrr.rr, level, !ret, HYNIX_RR_BY_MODULE);
-	ctrr_unlock_chip(chip);
+	ret = ctrr_write_level(chip, level);
+	ctrr_release_chip(chip);
 	pr_info("force_level %u: %d\n", level, ret);
 out:
 	mutex_unlock(&ctrr.lock);
@@ -806,21 +822,21 @@ static int regs_show(struct seq_file *s, void *unused)
 	ret = -ENODEV;
 	if (!chip || (ctrr.mode != CTRR_PROBED && ctrr.mode != CTRR_ENABLED))
 		goto out;
-	ret = ctrr_lock_chip(chip, false);
+	ret = ctrr_claim_chip(chip, false);
 	if (ret)
 		goto out;
 	io = ctrr_io(chip);
-	nand_select_target(chip, 0);
 	ret = hynix_rr_read_regs(&io, regs);
-	nand_deselect_target(chip);
-	ctrr_unlock_chip(chip);
+	ctrr_release_chip(chip);
 	if (ret)
 		goto out;
 	for (l = 0; l < HYNIX_RR_LEVELS; l++)
 		if (!memcmp(regs, ctrr.table.val[l], HYNIX_RR_REGS))
 			break;
-	seq_printf(s, "%*ph (%s %d)\n", HYNIX_RR_REGS, regs,
-		   l < HYNIX_RR_LEVELS ? "level" : "no level", l < HYNIX_RR_LEVELS ? l : -1);
+	if (l < HYNIX_RR_LEVELS)
+		seq_printf(s, "%*ph (level %d)\n", HYNIX_RR_REGS, regs, l);
+	else
+		seq_printf(s, "%*ph (no level of the table)\n", HYNIX_RR_REGS, regs);
 out:
 	mutex_unlock(&ctrr.lock);
 	return ret;
@@ -834,7 +850,7 @@ static void ctrr_debugfs_init(void)
 	debugfs_create_file("table", 0444, ctrr.dbg, NULL, &table_fops);
 	debugfs_create_file("stats", 0444, ctrr.dbg, NULL, &stats_fops);
 	ctrr.raw_blob.data = ctrr.raw;
-	ctrr.raw_blob.size = CTRR_RAW_BYTES;
+	ctrr.raw_blob.size = HYNIX_RR_RAW_BYTES;
 	debugfs_create_blob("otp_raw", 0400, ctrr.dbg, &ctrr.raw_blob);
 	if (probe_only)
 		debugfs_create_file("force_level", 0200, ctrr.dbg, NULL,
@@ -849,7 +865,7 @@ static int __init ctrr_init(void)
 {
 	int ret;
 
-	ctrr.raw = kzalloc(CTRR_RAW_BYTES, GFP_KERNEL);
+	ctrr.raw = kzalloc(HYNIX_RR_RAW_BYTES, GFP_KERNEL);
 	if (!ctrr.raw)
 		return -ENOMEM;
 	INIT_DELAYED_WORK(&ctrr.restore_work, ctrr_restore_fn);
@@ -887,5 +903,6 @@ module_init(ctrr_init);
 module_exit(ctrr_exit);
 
 MODULE_LICENSE("GPL");
+MODULE_AUTHOR("Vicy-DE <maier_victor@web.de>");
 MODULE_DESCRIPTION("Read-retry for SK Hynix H27UCG8T2ATR-BC NAND on sunxi_nand");
 MODULE_VERSION("0.1");
