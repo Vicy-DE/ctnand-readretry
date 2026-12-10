@@ -34,8 +34,6 @@ typedef uint32_t u32;
 #define HYNIX_RR_OOB_SIZE	640u		/* spare bytes per page */
 #define HYNIX_RR_BLOCK_SIZE	(2u << 20)	/* bytes per erase block */
 
-extern const u8 hynix_rr_chip_id[HYNIX_RR_ID_BYTES];
-
 bool hynix_rr_id_matches(const u8 *id, unsigned int len);
 bool hynix_rr_model_matches(const char *model);
 bool hynix_rr_geometry_matches(u32 page_size, u32 oob_size, u32 block_size);

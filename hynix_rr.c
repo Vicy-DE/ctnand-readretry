@@ -22,7 +22,7 @@
 
 /* --- chip identity (SPEC §1) ---------------------------------------------- */
 
-const u8 hynix_rr_chip_id[HYNIX_RR_ID_BYTES] = {
+static const u8 hynix_rr_chip_id[HYNIX_RR_ID_BYTES] = {
 	0xad, 0xde, 0x94, 0xda, 0x74, 0xc4
 };
 
