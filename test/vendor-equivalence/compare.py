@@ -29,6 +29,7 @@ REGS = ['cc', 'bf', 'aa', 'ab', 'cd', 'ad', 'ae', 'af']
 OTP_READ = ('C ff|W|C 36|A ff|O 40|A cc|O 4d|C 16|C 17|C 04|C 19|C 00|'
             'A 00|A 00|A 00|A 02|A 00|C 30|W|I 2|I 1024|C ff|W|C 38|W').split('|')
 RESET = ['C ff', 'W']
+OTP_EXIT = ['C ff', 'W', 'C 38', 'W']
 PROBE_ROWS = [0x800, 0x900, 0xa00, 0xb00]   # page 0 of blocks 8..11
 CYCLE_RE = re.compile(r'^(C [0-9a-f]{2}|A [0-9a-f]{2}|O [0-9a-f]{2}|I \d+|W)$')
 
@@ -61,6 +62,12 @@ RULES = {
            '(V:1279-1302) and NFC_SetDefaultParam() follows unconditionally '
            '(VS:366-367); the values are whatever the last scan left in '
            'hynix_read_retry_otp_value'),
+    'U3': ('undocumented', 'not in SPEC.md (SPEC §3.3 states the new '
+           'behaviour and cites V for the attempts, not that V differs)',
+           'a controller timeout during the OTP read: the new code stops the '
+           'entry, sends the exit (FFh, 38h) and gives up (read-retry stays '
+           'off); V ignores every _wait_cmd_finish() result of the OTP read '
+           '(V:955-1075), sends the rest of the sequence and retries'),
     'R': ('undocumented', '-', 'unexplained residue (see the diff)'),
 }
 
@@ -69,6 +76,7 @@ class Step:
     def __init__(self, idx, kind, arg):
         self.idx, self.kind, self.arg = idx, kind, arg
         self.meta, self.notes, self.cycles = [], [], []
+        self.fault_at = None    # cycle index where an injected fault hit
 
 
 class Scenario:
@@ -111,7 +119,10 @@ def parse(path):
             elif line.startswith('# n/a '):
                 cur.na = line[6:]
             elif line.startswith('#'):
-                (cur.steps[-1].notes if cur.steps else []).append(line)
+                if cur.steps:
+                    cur.steps[-1].notes.append(line)
+                    if line.startswith('# note fault:'):
+                        cur.steps[-1].fault_at = len(cur.steps[-1].cycles)
             elif CYCLE_RE.match(line):
                 (cur.steps[-1].cycles if cur.steps else cur.pre).append(line)
             else:
@@ -281,6 +292,12 @@ def predict(sc, st, vt, tr):
     """Vendor tokens of one step -> predicted new tokens, rules fired."""
     table, fired = sc.table, []
     kind = st.kind
+
+    if kind == 'init' and st.fault_at is not None:
+        # SPEC §3.1-3.3: stop at the failing operation, exit, no retry
+        fired.append('U3')
+        tr.enabled, tr.off_rule, tr.n_level = False, 'U3', None
+        return tokenize(st.cycles[:st.fault_at] + OTP_EXIT, table), fired
 
     if kind == 'init':
         att = parse_attempts(st.meta)
@@ -492,6 +509,10 @@ def run(vendor, news, report, strict, quiet=False):
                 sect.append('    register values: %d/%d equal (vendor = new = OTP)'
                             % (equal, total))
                 sect += ['      ' + b for b in bad]
+                if not bad:
+                    sect.append('      level  ' + '  '.join(REGS))
+                    sect += ['      L%d     %s' % (lvl, '  '.join('%02x' % x for x in v.table[lvl]))
+                             for lvl in range(8)]
                 row[-1] += ' %d/%d' % (equal, total)
         out += sect + ['']
         table_rows.append(row)

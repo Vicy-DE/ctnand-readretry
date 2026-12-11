@@ -10,6 +10,8 @@ A7   OTP read, flat table (8 equal levels)             DOCUMENTED-DIFF (D1)     
 A8   OTP read, header 08 07, copies intact             UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
 A9   boot0 entry, no saved table in blocks 8-11        UNDOCUMENTED-DIFF (U1)   UNDOCUMENTED-DIFF (U1) 
 A10  boot0 entry, saved table in block 9               UNDOCUMENTED-DIFF (U1)   UNDOCUMENTED-DIFF (U1) 
+A11  all copies bad; page that needs level 2           UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
+A12  OTP read, entry 16h times out once                UNDOCUMENTED-DIFF (U3)   N/A                    
 B1   set levels 1..7, then 0                           PASS                     PASS                   
 B2   set level 3 twice                                 DOCUMENTED-DIFF (D5)     DOCUMENTED-DIFF (D5)   
 B3   level 2 write fails at its 2nd 16h, then level 3  DOCUMENTED-DIFF (D3)     N/A                    
@@ -42,6 +44,7 @@ rules:
   D5 documented   SPEC §5.1 ("does not write a level again") -- a level the chip is known to hold is not written again
   U1 undocumented not in SPEC.md (SPEC §5.1 cites VS:366-367 only) -- boot0 PHY_GetDefaultParam() first reads page 0 of blocks 8..11 (1 KiB) for a saved table with spare 00 4f 4f 42; if found it neither reads the OTP nor writes level 0 (VS:325-363)
   U2 undocumented not in SPEC.md (SPEC §3.3/§5.1 imply V writes level 0 only after a valid table) -- V writes level 0 and keeps using the table even when no OTP read validated: NFC_GetDefaultParam() returns 0 after 5 failed reads (V:1279-1302) and NFC_SetDefaultParam() follows unconditionally (VS:366-367); the values are whatever the last scan left in hynix_read_retry_otp_value
+  U3 undocumented not in SPEC.md (SPEC §3.3 states the new behaviour and cites V for the attempts, not that V differs) -- a controller timeout during the OTP read: the new code stops the entry, sends the exit (FFh, 38h) and gives up (read-retry stays off); V ignores every _wait_cmd_finish() result of the OTP read (V:955-1075), sends the rest of the sequence and retries
   R undocumented - -- unexplained residue (see the diff)
 
 == A1 | OTP read, good table
@@ -1387,6 +1390,759 @@ rules:
         +A af
         +O 6d
         +C 16
+
+== A11 | all copies bad; page that needs level 2
+  vendor: 453 cycles; chip-model protocol violations 0, program/erase 0
+  [core] UNDOCUMENTED-DIFF -- rules: U2
+    step 0 init: differs, explained by U2
+      vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -124,34 +124,2 @@
+         C 38
+         W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+    step 1 read 0x12345: differs, explained by U2
+      vendor: PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192
+        @@ -8,289 +8,2 @@
+         W
+         I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+  [uboot] UNDOCUMENTED-DIFF -- rules: U2
+    step 0 init: differs, explained by U2
+      vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -124,34 +124,2 @@
+         C 38
+         W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+    step 1 read 0x12345: differs, explained by U2
+      vendor: PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192
+        @@ -8,289 +8,2 @@
+         W
+         I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 00
+        -C 16
+        -C 36
+        -A bf
+        -O 00
+        -C 16
+        -C 36
+        -A aa
+        -O 00
+        -C 16
+        -C 36
+        -A ab
+        -O 00
+        -C 16
+        -C 36
+        -A cd
+        -O 00
+        -C 16
+        -C 36
+        -A ad
+        -O 00
+        -C 16
+        -C 36
+        -A ae
+        -O 00
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 45
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+
+== A12 | OTP read, entry 16h times out once
+  vendor: 81 cycles; chip-model protocol violations 3, program/erase 0 (parameter frame not ended by 16h (byte 17, state 3, cycle 8))
+  [core] UNDOCUMENTED-DIFF -- rules: U3
+    step 0 init: differs, explained by U3
+      vendor: RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | OTP_READ | LEVEL 0
+      new:    RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W
+        @@ -6,76 +6,6 @@
+         A cc
+         O 4d
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+         C ff
+         W
+         C 38
+         W
+        -C ff
+        -W
+        -C 36
+        -A ff
+        -O 40
+        -A cc
+        -O 4d
+        -C 16
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+        -C ff
+        -W
+        -C 38
+        -W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+  [uboot] N/A
+    n/a: the U-Boot glue's bus operations cannot fail
 
 == B1 | set levels 1..7, then 0
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
@@ -3093,55 +3849,199 @@ rules:
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     58  5b  5e  61  64  67  6a  6d
+      L1     56  58  5a  5c  5e  60  62  64
+      L2     54  55  56  57  58  59  5a  5b
+      L3     52  52  52  52  52  52  52  52
+      L4     50  4f  4e  4d  4c  4b  4a  49
+      L5     4e  4c  4a  48  46  44  42  40
+      L6     4c  49  46  43  40  3d  3a  37
+      L7     4a  46  42  3e  3a  36  32  2e
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     58  5b  5e  61  64  67  6a  6d
+      L1     56  58  5a  5c  5e  60  62  64
+      L2     54  55  56  57  58  59  5a  5b
+      L3     52  52  52  52  52  52  52  52
+      L4     50  4f  4e  4d  4c  4b  4a  49
+      L5     4e  4c  4a  48  46  44  42  40
+      L6     4c  49  46  43  40  3d  3a  37
+      L7     4a  46  42  3e  3a  36  32  2e
 
 == E2 | values, only 00 7f 80 ff 01 7e 81 fe
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     00  7f  80  ff  01  7e  81  fe
+      L1     7f  80  ff  01  7e  81  fe  00
+      L2     80  ff  01  7e  81  fe  00  7f
+      L3     ff  01  7e  81  fe  00  7f  80
+      L4     01  7e  81  fe  00  7f  80  ff
+      L5     7e  81  fe  00  7f  80  ff  01
+      L6     81  fe  00  7f  80  ff  01  7e
+      L7     fe  00  7f  80  ff  01  7e  81
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     00  7f  80  ff  01  7e  81  fe
+      L1     7f  80  ff  01  7e  81  fe  00
+      L2     80  ff  01  7e  81  fe  00  7f
+      L3     ff  01  7e  81  fe  00  7f  80
+      L4     01  7e  81  fe  00  7f  80  ff
+      L5     7e  81  fe  00  7f  80  ff  01
+      L6     81  fe  00  7f  80  ff  01  7e
+      L7     fe  00  7f  80  ff  01  7e  81
 
 == E3 | values, levels = level 0 - 6L (wrapping)
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     00  05  10  7f  80  ff  03  40
+      L1     fa  ff  0a  79  7a  f9  fd  3a
+      L2     f4  f9  04  73  74  f3  f7  34
+      L3     ee  f3  fe  6d  6e  ed  f1  2e
+      L4     e8  ed  f8  67  68  e7  eb  28
+      L5     e2  e7  f2  61  62  e1  e5  22
+      L6     dc  e1  ec  5b  5c  db  df  1c
+      L7     d6  db  e6  55  56  d5  d9  16
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     00  05  10  7f  80  ff  03  40
+      L1     fa  ff  0a  79  7a  f9  fd  3a
+      L2     f4  f9  04  73  74  f3  f7  34
+      L3     ee  f3  fe  6d  6e  ed  f1  2e
+      L4     e8  ed  f8  67  68  e7  eb  28
+      L5     e2  e7  f2  61  62  e1  e5  22
+      L6     dc  e1  ec  5b  5c  db  df  1c
+      L7     d6  db  e6  55  56  d5  d9  16
 
 == E4 | values, rows crossing 7f/80 and ff/00
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     7c  fc  79  f9  76  f6  73  f3
+      L1     7d  fd  7b  fb  79  f9  77  f7
+      L2     7e  fe  7d  fd  7c  fc  7b  fb
+      L3     7f  ff  7f  ff  7f  ff  7f  ff
+      L4     80  00  81  01  82  02  83  03
+      L5     81  01  83  03  85  05  87  07
+      L6     82  02  85  05  88  08  8b  0b
+      L7     83  03  87  07  8b  0b  8f  0f
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     7c  fc  79  f9  76  f6  73  f3
+      L1     7d  fd  7b  fb  79  f9  77  f7
+      L2     7e  fe  7d  fd  7c  fc  7b  fb
+      L3     7f  ff  7f  ff  7f  ff  7f  ff
+      L4     80  00  81  01  82  02  83  03
+      L5     81  01  83  03  85  05  87  07
+      L6     82  02  85  05  88  08  8b  0b
+      L7     83  03  87  07  8b  0b  8f  0f
 
 == E5 | values, random table 1
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     51  e0  7b  01  e6  f9  ba  fc
+      L1     a8  b5  1a  f9  6d  47  0c  43
+      L2     0e  76  0e  f5  84  a5  79  02
+      L3     b3  31  d1  50  f9  fb  ac  83
+      L4     bd  e8  fd  48  1c  55  b4  93
+      L5     1b  66  1e  7b  c6  e5  eb  fe
+      L6     7d  d3  9e  5d  14  49  c1  7b
+      L7     f0  6a  14  97  6a  9f  93  ba
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     51  e0  7b  01  e6  f9  ba  fc
+      L1     a8  b5  1a  f9  6d  47  0c  43
+      L2     0e  76  0e  f5  84  a5  79  02
+      L3     b3  31  d1  50  f9  fb  ac  83
+      L4     bd  e8  fd  48  1c  55  b4  93
+      L5     1b  66  1e  7b  c6  e5  eb  fe
+      L6     7d  d3  9e  5d  14  49  c1  7b
+      L7     f0  6a  14  97  6a  9f  93  ba
 
 == E6 | values, random table 2
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     a2  c0  e5  c1  b9  a1  b5  79
+      L1     5f  c6  05  6e  6b  99  d7  f1
+      L2     5b  21  1a  aa  02  42  33  1f
+      L3     49  4c  82  bf  d5  8a  a1  44
+      L4     26  d5  68  72  fe  1b  48  27
+      L5     ab  b8  f4  1f  92  14  38  c6
+      L6     eb  69  e7  af  77  58  98  8a
+      L7     87  b9  a2  4b  25  a6  f2  65
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     a2  c0  e5  c1  b9  a1  b5  79
+      L1     5f  c6  05  6e  6b  99  d7  f1
+      L2     5b  21  1a  aa  02  42  33  1f
+      L3     49  4c  82  bf  d5  8a  a1  44
+      L4     26  d5  68  72  fe  1b  48  27
+      L5     ab  b8  f4  1f  92  14  38  c6
+      L6     eb  69  e7  af  77  58  98  8a
+      L7     87  b9  a2  4b  25  a6  f2  65
 
 == E7 | values, random table 3
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     f7  2e  9e  5f  af  0d  80  f3
+      L1     3a  00  1d  73  4e  b1  fb  22
+      L2     ae  18  df  ae  f4  e0  b1  de
+      L3     aa  90  74  49  ba  c8  a1  94
+      L4     d3  98  b4  07  c7  fe  21  00
+      L5     69  67  29  ef  fa  97  cf  3e
+      L6     a8  5e  68  d9  2a  ce  6e  28
+      L7     7e  bd  dd  6c  a6  94  72  36
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     f7  2e  9e  5f  af  0d  80  f3
+      L1     3a  00  1d  73  4e  b1  fb  22
+      L2     ae  18  df  ae  f4  e0  b1  de
+      L3     aa  90  74  49  ba  c8  a1  94
+      L4     d3  98  b4  07  c7  fe  21  00
+      L5     69  67  29  ef  fa  97  cf  3e
+      L6     a8  5e  68  d9  2a  ce  6e  28
+      L7     7e  bd  dd  6c  a6  94  72  36
 
 == E8 | values, random table 4
   vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
   [core] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     44  92  9e  3a  61  03  05  1f
+      L1     bf  fe  68  0b  1d  11  f9  dc
+      L2     95  13  a2  6d  13  5e  47  f7
+      L3     ec  ad  f3  be  c1  57  b7  76
+      L4     0b  69  3c  79  78  8d  72  4f
+      L5     93  f7  38  09  58  db  da  d1
+      L6     67  a8  23  0f  26  37  1f  59
+      L7     4a  53  64  8f  5e  ea  31  ac
   [uboot] PASS
     register values: 64/64 equal (vendor = new = OTP)
+      level  cc  bf  aa  ab  cd  ad  ae  af
+      L0     44  92  9e  3a  61  03  05  1f
+      L1     bf  fe  68  0b  1d  11  f9  dc
+      L2     95  13  a2  6d  13  5e  47  f7
+      L3     ec  ad  f3  be  c1  57  b7  76
+      L4     0b  69  3c  79  78  8d  72  4f
+      L5     93  f7  38  09  58  db  da  d1
+      L6     67  a8  23  0f  26  37  1f  59
+      L7     4a  53  64  8f  5e  ea  31  ac
 

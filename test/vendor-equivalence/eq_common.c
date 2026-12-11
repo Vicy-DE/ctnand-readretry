@@ -19,6 +19,7 @@ struct eq_state eq;
 #define INIT		{ .kind = EQ_INIT }
 #define SET(l)		{ .kind = EQ_SET, .arg = (l) }
 #define SET_FAIL(l, n)	{ .kind = EQ_SET, .arg = (l), .fault_cmd16 = (n) }
+#define INIT_FAIL(n)	{ .kind = EQ_INIT, .fault_cmd16 = (n) }
 #define READ(r, m)	{ .kind = EQ_READ, .row = (r), .mask = (m) }
 #define EXIT		{ .kind = EQ_EXIT }
 #define LEVELS_1_7_0	SET(1), SET(2), SET(3), SET(4), SET(5), SET(6), SET(7), SET(0)
@@ -57,6 +58,10 @@ const struct eq_scenario eq_scenarios[] = {
 	{ .id = "A10", .title = "boot0 entry, saved table in block 9",
 	  .otp = OTP_GOOD, .entry = EQ_ENTRY_BOOT0, .saved_block = 9,
 	  .steps = { INIT } },
+	{ .id = "A11", .title = "all copies bad; page that needs level 2",
+	  .otp = OTP_ALL_BAD, .steps = { INIT, READ(ROW_A, 0xfc) } },
+	{ .id = "A12", .title = "OTP read, entry 16h times out once",
+	  .uboot_na = NO_UBOOT_FAULT, .steps = { INIT_FAIL(1) } },
 
 	/* B: setting levels */
 	{ .id = "B1", .title = "set levels 1..7, then 0",
@@ -348,6 +353,8 @@ void eq_step(unsigned int idx)
 		if (eq.sc->entry == EQ_ENTRY_BOOT0)
 			printf("# meta boot0-entry saved-block %u\n",
 			       eq.sc->saved_block);
+		if (st->fault_cmd16)
+			printf("# meta fault c16 %d\n", st->fault_cmd16);
 		break;
 	case EQ_SET:
 		printf("# step %u set %d\n", idx, st->arg);
