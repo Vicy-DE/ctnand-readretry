@@ -11,7 +11,7 @@
  *          NFC_SetDefaultParam() (the OTP branch of PHY_GetDefaultParam(),
  *          VS:366-367); entry "boot0": PHY_GetDefaultParam(0) as called by
  *          BOOT_AnalyzeNandSystem() (nand_scan_for_boot.c:154-155)
- *   set    NFC_ReadRetry(0, level, type) (V:1092)
+ *   set    NFC_ReadRetry(0, level, type) (V:1081)
  *   read   PHY_SimpleRead() -> _read_single_page(), the retry loop (VS:184-225)
  *   exit   PHY_Exit() -> PHY_SetDefaultParam() (VS:442-455)
  *
