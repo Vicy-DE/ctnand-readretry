@@ -1,6 +1,6 @@
-From 84a74d1b2318c9ed90167e86d3f73aa5c0fd63ef Mon Sep 17 00:00:00 2001
+From 1401e5cbd660bef0e3ab6627e253b103bbbba0c3 Mon Sep 17 00:00:00 2001
 From: Vicy-DE <maier_victor@web.de>
-Date: Thu, 10 Dec 2026 23:48:25 +0100
+Date: Fri, 11 Dec 2026 01:38:34 +0100
 Subject: [PATCH] mtd: rawnand: add read-retry for the SK Hynix H27UCG8T2ATR-BC
 
 The H27UCG8T2ATR-BC (ID ad de 94 da 74 c4, 8 GiB MLC, used on the
@@ -30,15 +30,15 @@ or erase command.
  board/sunxi/board.c                  |   8 +
  drivers/mtd/nand/raw/Kconfig         |  17 +
  drivers/mtd/nand/raw/Makefile        |   1 +
- drivers/mtd/nand/raw/hynix_rr.c      | 613 +++++++++++++++++++++++++++
- drivers/mtd/nand/raw/hynix_rr.h      | 249 +++++++++++
+ drivers/mtd/nand/raw/hynix_rr.c      | 623 +++++++++++++++++++++++++++
+ drivers/mtd/nand/raw/hynix_rr.h      | 250 +++++++++++
  drivers/mtd/nand/raw/nand_base.c     |   8 +
  drivers/mtd/nand/raw/nand_hynix.c    |   3 +
- drivers/mtd/nand/raw/nand_hynix_rr.c | 207 +++++++++
+ drivers/mtd/nand/raw/nand_hynix_rr.c | 210 +++++++++
  drivers/mtd/nand/raw/sunxi_nand.c    |   8 +-
  include/linux/mtd/rawnand.h          |   2 +
  include/nand.h                       |   7 +
- 11 files changed, 1121 insertions(+), 2 deletions(-)
+ 11 files changed, 1135 insertions(+), 2 deletions(-)
  create mode 100644 drivers/mtd/nand/raw/hynix_rr.c
  create mode 100644 drivers/mtd/nand/raw/hynix_rr.h
  create mode 100644 drivers/mtd/nand/raw/nand_hynix_rr.c
@@ -101,10 +101,10 @@ index a398aa9..e804e21 100644
  
 diff --git a/drivers/mtd/nand/raw/hynix_rr.c b/drivers/mtd/nand/raw/hynix_rr.c
 new file mode 100644
-index 0000000..0cf0636
+index 0000000..75a6809
 --- /dev/null
 +++ b/drivers/mtd/nand/raw/hynix_rr.c
-@@ -0,0 +1,613 @@
+@@ -0,0 +1,623 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Read-retry for the SK Hynix H27UCG8T2ATR-BC: portable core.
@@ -566,34 +566,44 @@ index 0000000..0cf0636
 + * SPEC §3-§5: up to HYNIX_RR_OTP_ATTEMPTS OTP reads (vendor :1279-1285)
 + * until the table validates, then write level 0 (vendor
 + * NFC_SetDefaultParam() :1306-1327, called after NFC_GetDefaultParam() by
-+ * nand_simple_for_boot0.c:366-367). A bus error ends the procedure at once.
-+ * Returns 0, the bus error, or -EBADMSG if no attempt validated; in the
-+ * last case nothing is written after the final exit sequence.
++ * nand_simple_for_boot0.c:366-367).
++ *
++ * A bus error during an OTP read is a failed attempt like an invalid table
++ * (SPEC §3.3): hynix_rr_read_otp() has stopped at the failing operation and
++ * sent the exit sequence, and the next attempt starts with FFh, so no
++ * parameter frame stays open in between. A bus error in the level-0 write
++ * ends the procedure.
++ *
++ * Returns 0; or, if no attempt validated, the bus error of the last attempt
++ * or -EBADMSG if that attempt read a table that is invalid. In both failure
++ * cases nothing is written after the final exit sequence (SPEC §3.3
++ * deviation 2, §8).
 + */
 +int hynix_rr_init_chip(const struct hynix_rr_io *io, u8 *hdr, u8 *otp,
 +		       struct hynix_rr_table *t, struct hynix_rr_probe *res)
 +{
-+	enum hynix_rr_verdict v = HYNIX_RR_TOO_FEW_COPIES;
-+	int ret;
++	int ret = -EBADMSG;
 +
 +	memset(res, 0, sizeof(*res));
-+	while (res->attempts < HYNIX_RR_OTP_ATTEMPTS) {
++	while (ret && res->attempts < HYNIX_RR_OTP_ATTEMPTS) {
 +		res->attempts++;
 +		ret = hynix_rr_read_otp(io, hdr, otp);
 +		if (ret) {
 +			res->bus_error = ret;
-+			return ret;
++			res->bus_errors++;
++			continue;
 +		}
-+		v = hynix_rr_parse(hdr, otp, t, &res->info);
-+		if (v == HYNIX_RR_TABLE_OK)
-+			break;
++		if (hynix_rr_parse(hdr, otp, t, &res->info) != HYNIX_RR_TABLE_OK)
++			ret = -EBADMSG;
 +	}
-+	if (v != HYNIX_RR_TABLE_OK)
-+		return -EBADMSG;
++	if (ret)
++		return ret;
 +
 +	ret = hynix_rr_write_level(io, t, 0);
-+	if (ret)
++	if (ret) {
 +		res->bus_error = ret;
++		res->bus_errors++;
++	}
 +	return ret;
 +}
 +
@@ -720,10 +730,10 @@ index 0000000..0cf0636
 +}
 diff --git a/drivers/mtd/nand/raw/hynix_rr.h b/drivers/mtd/nand/raw/hynix_rr.h
 new file mode 100644
-index 0000000..ce219b0
+index 0000000..00f3619
 --- /dev/null
 +++ b/drivers/mtd/nand/raw/hynix_rr.h
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,250 @@
 +/* SPDX-License-Identifier: GPL-2.0+ */
 +/*
 + * Read-retry for the SK Hynix H27UCG8T2ATR-BC (ID ad de 94 da 74 c4).
@@ -911,8 +921,9 @@ index 0000000..ce219b0
 +/* Result of hynix_rr_init_chip() */
 +struct hynix_rr_probe {
 +	unsigned int attempts;		/* OTP reads issued */
-+	int bus_error;			/* first executor error, 0 if none */
-+	struct hynix_rr_parse_info info;	/* of the last attempt */
++	unsigned int bus_errors;	/* attempts (or level-0 write) with a bus error */
++	int bus_error;			/* the last executor error, 0 if none */
++	struct hynix_rr_parse_info info;	/* of the last attempt that read a table */
 +};
 +
 +int hynix_rr_exec(const struct hynix_rr_io *io, const struct hynix_rr_op *op,
@@ -1008,10 +1019,10 @@ index 547ce7c..c444a1a 100644
  
 diff --git a/drivers/mtd/nand/raw/nand_hynix_rr.c b/drivers/mtd/nand/raw/nand_hynix_rr.c
 new file mode 100644
-index 0000000..9bc9135
+index 0000000..bc183de
 --- /dev/null
 +++ b/drivers/mtd/nand/raw/nand_hynix_rr.c
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,210 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Read-retry for the SK Hynix H27UCG8T2ATR-BC (ID ad de 94 da 74 c4).
@@ -1190,6 +1201,9 @@ index 0000000..9bc9135
 +	chip->read_retries = HYNIX_RR_LEVELS;
 +	printf(HRR_TAG " enabled (OTP copy %u, intact %02x)\n",
 +	       res.info.used_copy, res.info.intact_mask);
++	if (res.attempts > 1)
++		printf(HRR_TAG ": the OTP read took %u attempts (%u bus errors)\n",
++		       res.attempts, res.bus_errors);
 +	return 0;
 +}
 +
