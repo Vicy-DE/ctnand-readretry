@@ -1,0 +1,3147 @@
+id   scenario                                          core                     uboot                  
+---  ------------------------------------------------  -----------------------  -----------------------
+A1   OTP read, good table                              PASS                     PASS                   
+A2   OTP read, copy 0 corrupted (7 intact)             PASS                     PASS                   
+A3   OTP read, reads 1-2 corrupted, read 3 good        PASS                     PASS                   
+A4   OTP read, all copies bad on every read; exit      UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
+A5   OTP read, only copy 3 intact; exit                DOCUMENTED-DIFF (D1)     DOCUMENTED-DIFF (D1)   
+A6   OTP read, 2 intact copies that differ             DOCUMENTED-DIFF (D1)     DOCUMENTED-DIFF (D1)   
+A7   OTP read, flat table (8 equal levels)             DOCUMENTED-DIFF (D1)     DOCUMENTED-DIFF (D1)   
+A8   OTP read, header 08 07, copies intact             UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
+A9   boot0 entry, no saved table in blocks 8-11        UNDOCUMENTED-DIFF (U1)   UNDOCUMENTED-DIFF (U1) 
+A10  boot0 entry, saved table in block 9               UNDOCUMENTED-DIFF (U1)   UNDOCUMENTED-DIFF (U1) 
+B1   set levels 1..7, then 0                           PASS                     PASS                   
+B2   set level 3 twice                                 DOCUMENTED-DIFF (D5)     DOCUMENTED-DIFF (D5)   
+B3   level 2 write fails at its 2nd 16h, then level 3  DOCUMENTED-DIFF (D3)     N/A                    
+B4   level 2 write fails at its 2nd 16h, then exit     DOCUMENTED-DIFF (D2)     N/A                    
+C0   page clean at level 0                             PASS                     PASS                   
+C1   page recovers at level 1                          DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C2   page recovers at level 2                          DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C3   page recovers at level 3                          DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C7   page recovers at level 7                          DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C8   page never recovers                               DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C9   page A recovers at 3, then clean page B           DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C10  page A recovers at 3, page B at 5                 DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+C11  page A recovers at 3, page B only at 1            DOCUMENTED-DIFF (D4)     DOCUMENTED-DIFF (D4)   
+D1   exit at level 0                                   DOCUMENTED-DIFF (D2)     DOCUMENTED-DIFF (D2)   
+D2   exit after a page that never recovered            DOCUMENTED-DIFF (D4,D2)  DOCUMENTED-DIFF (D4,D2)
+E1   values, example table                             PASS 64/64               PASS 64/64             
+E2   values, only 00 7f 80 ff 01 7e 81 fe              PASS 64/64               PASS 64/64             
+E3   values, levels = level 0 - 6L (wrapping)          PASS 64/64               PASS 64/64             
+E4   values, rows crossing 7f/80 and ff/00             PASS 64/64               PASS 64/64             
+E5   values, random table 1                            PASS 64/64               PASS 64/64             
+E6   values, random table 2                            PASS 64/64               PASS 64/64             
+E7   values, random table 3                            PASS 64/64               PASS 64/64             
+E8   values, random table 4                            PASS 64/64               PASS 64/64             
+
+rules:
+  D1 documented   SPEC §3.3, §4 (rules 3-5, "Why stricter than V") -- stricter OTP table acceptance: >= 2 intact, identical copies, not flat (V takes the first intact copy); a table V accepts but the rules refuse costs up to 5 OTP reads and read-retry stays off (no level writes at all)
+  D2 documented   SPEC §5.2 -- restore = FFh + wait, then level 0 (V writes level 0 only)
+  D3 documented   SPEC §5.1 (last paragraphs), §5.2 -- FFh + wait before the level write that follows a failed level write (V starts with 36h, into the open frame)
+  D4 documented   SPEC §5.1 ("V's boot0 differs: the level is sticky") -- levels stepped by the NAND core: every page starts at level 0, 1..7 on failures, back to 0 after the page; V keeps the last level per chip and the next failing page continues from it, modulo 8 (VS:184-225)
+  D5 documented   SPEC §5.1 ("does not write a level again") -- a level the chip is known to hold is not written again
+  U1 undocumented not in SPEC.md (SPEC §5.1 cites VS:366-367 only) -- boot0 PHY_GetDefaultParam() first reads page 0 of blocks 8..11 (1 KiB) for a saved table with spare 00 4f 4f 42; if found it neither reads the OTP nor writes level 0 (VS:325-363)
+  U2 undocumented not in SPEC.md (SPEC §3.3/§5.1 imply V writes level 0 only after a valid table) -- V writes level 0 and keeps using the table even when no OTP read validated: NFC_GetDefaultParam() returns 0 after 5 failed reads (V:1279-1302) and NFC_SetDefaultParam() follows unconditionally (VS:366-367); the values are whatever the last scan left in hynix_read_retry_otp_value
+  R undocumented - -- unexplained residue (see the diff)
+
+== A1 | OTP read, good table
+  vendor: 57 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+  [uboot] PASS
+
+== A2 | OTP read, copy 0 corrupted (7 intact)
+  vendor: 57 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+  [uboot] PASS
+
+== A3 | OTP read, reads 1-2 corrupted, read 3 good
+  vendor: 107 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+  [uboot] PASS
+
+== A4 | OTP read, all copies bad on every read; exit
+  vendor: 189 cycles; chip-model protocol violations 0, program/erase 0
+  [core] UNDOCUMENTED-DIFF -- rules: U2
+    step 0 init: differs, explained by U2
+      vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -124,34 +124,2 @@
+         C 38
+         W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+    step 1 exit: differs, explained by U2
+      vendor: LEVEL ?[58 5b 5e 61 64 67 6a 00]
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+  [uboot] UNDOCUMENTED-DIFF -- rules: U2
+    step 0 init: differs, explained by U2
+      vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -124,34 +124,2 @@
+         C 38
+         W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+    step 1 exit: differs, explained by U2
+      vendor: LEVEL ?[58 5b 5e 61 64 67 6a 00]
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 00
+        -C 16
+
+== A5 | OTP read, only copy 3 intact; exit
+  vendor: 89 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D1
+    step 0 init: differs, explained by D1
+      vendor: OTP_READ | LEVEL 0
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -24,34 +24,102 @@
+         C 38
+         W
+        +C ff
+        +W
+         C 36
+        +A ff
+        +O 40
+         A cc
+        -O 58
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A bf
+        -O 5b
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A aa
+        -O 5e
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A ab
+        -O 61
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+    step 1 exit: differs, explained by D1
+      vendor: LEVEL 0
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D1
+    step 0 init: differs, explained by D1
+      vendor: OTP_READ | LEVEL 0
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -24,34 +24,102 @@
+         C 38
+         W
+        +C ff
+        +W
+         C 36
+        +A ff
+        +O 40
+         A cc
+        -O 58
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A bf
+        -O 5b
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A aa
+        -O 5e
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A ab
+        -O 61
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+    step 1 exit: differs, explained by D1
+      vendor: LEVEL 0
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+
+== A6 | OTP read, 2 intact copies that differ
+  vendor: 57 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D1
+    step 0 init: differs, explained by D1
+      vendor: OTP_READ | LEVEL ?[58 5b 4e 61 64 67 6a 6d]
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -24,34 +24,102 @@
+         C 38
+         W
+        +C ff
+        +W
+         C 36
+        +A ff
+        +O 40
+         A cc
+        -O 58
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A bf
+        -O 5b
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A aa
+        -O 4e
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A ab
+        -O 61
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+  [uboot] DOCUMENTED-DIFF -- rules: D1
+    step 0 init: differs, explained by D1
+      vendor: OTP_READ | LEVEL ?[58 5b 4e 61 64 67 6a 6d]
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -24,34 +24,102 @@
+         C 38
+         W
+        +C ff
+        +W
+         C 36
+        +A ff
+        +O 40
+         A cc
+        -O 58
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A bf
+        -O 5b
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A aa
+        -O 4e
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A ab
+        -O 61
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+
+== A7 | OTP read, flat table (8 equal levels)
+  vendor: 57 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D1
+    step 0 init: differs, explained by D1
+      vendor: OTP_READ | LEVEL 0
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -24,34 +24,102 @@
+         C 38
+         W
+        +C ff
+        +W
+         C 36
+        +A ff
+        +O 40
+         A cc
+        -O 58
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A bf
+        -O 5b
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A aa
+        -O 5e
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A ab
+        -O 61
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+  [uboot] DOCUMENTED-DIFF -- rules: D1
+    step 0 init: differs, explained by D1
+      vendor: OTP_READ | LEVEL 0
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -24,34 +24,102 @@
+         C 38
+         W
+        +C ff
+        +W
+         C 36
+        +A ff
+        +O 40
+         A cc
+        -O 58
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A bf
+        -O 5b
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A aa
+        -O 5e
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+        +C ff
+        +W
+         C 36
+        -A ab
+        -O 61
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+         C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+        +C 17
+        +C 04
+        +C 19
+        +C 00
+        +A 00
+        +A 00
+        +A 00
+        +A 02
+        +A 00
+        +C 30
+        +W
+        +I 2
+        +I 1024
+        +C ff
+        +W
+        +C 38
+        +W
+
+== A8 | OTP read, header 08 07, copies intact
+  vendor: 157 cycles; chip-model protocol violations 0, program/erase 0
+  [core] UNDOCUMENTED-DIFF -- rules: U2
+    step 0 init: differs, explained by U2
+      vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL 0
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -124,34 +124,2 @@
+         C 38
+         W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+  [uboot] UNDOCUMENTED-DIFF -- rules: U2
+    step 0 init: differs, explained by U2
+      vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL 0
+      new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
+        @@ -124,34 +124,2 @@
+         C 38
+         W
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+
+== A9 | boot0 entry, no saved table in blocks 8-11
+  vendor: 93 cycles; chip-model protocol violations 0, program/erase 0
+  [core] UNDOCUMENTED-DIFF -- rules: U1
+    step 0 init: differs, explained by U1
+      vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024 | PAGE_READ 0x00a00/1024 | PAGE_READ 0x00b00/1024 | OTP_READ | LEVEL 0
+      new:    OTP_READ | LEVEL 0
+        @@ -1,38 +1,2 @@
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 08
+        -A 00
+        -C 30
+        -W
+        -I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 09
+        -A 00
+        -C 30
+        -W
+        -I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 0a
+        -A 00
+        -C 30
+        -W
+        -I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 0b
+        -A 00
+        -C 30
+        -W
+        -I 1024
+         C ff
+         W
+  [uboot] UNDOCUMENTED-DIFF -- rules: U1
+    step 0 init: differs, explained by U1
+      vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024 | PAGE_READ 0x00a00/1024 | PAGE_READ 0x00b00/1024 | OTP_READ | LEVEL 0
+      new:    OTP_READ | LEVEL 0
+        @@ -1,38 +1,2 @@
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 08
+        -A 00
+        -C 30
+        -W
+        -I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 09
+        -A 00
+        -C 30
+        -W
+        -I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 0a
+        -A 00
+        -C 30
+        -W
+        -I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 0b
+        -A 00
+        -C 30
+        -W
+        -I 1024
+         C ff
+         W
+
+== A10 | boot0 entry, saved table in block 9
+  vendor: 18 cycles; chip-model protocol violations 0, program/erase 0
+  [core] UNDOCUMENTED-DIFF -- rules: U1
+    step 0 init: differs, explained by U1
+      vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024
+      new:    OTP_READ | LEVEL 0
+        @@ -1,18 +1,57 @@
+        +C ff
+        +W
+        +C 36
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+        +C 16
+        +C 17
+        +C 04
+        +C 19
+         C 00
+         A 00
+         A 00
+         A 00
+        -A 08
+        +A 02
+         A 00
+         C 30
+         W
+        +I 2
+         I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 09
+        -A 00
+        -C 30
+        +C ff
+         W
+        -I 1024
+        +C 38
+        +W
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] UNDOCUMENTED-DIFF -- rules: U1
+    step 0 init: differs, explained by U1
+      vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024
+      new:    OTP_READ | LEVEL 0
+        @@ -1,18 +1,57 @@
+        +C ff
+        +W
+        +C 36
+        +A ff
+        +O 40
+        +A cc
+        +O 4d
+        +C 16
+        +C 17
+        +C 04
+        +C 19
+         C 00
+         A 00
+         A 00
+         A 00
+        -A 08
+        +A 02
+         A 00
+         C 30
+         W
+        +I 2
+         I 1024
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 09
+        -A 00
+        -C 30
+        +C ff
+         W
+        -I 1024
+        +C 38
+        +W
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== B1 | set levels 1..7, then 0
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+  [uboot] PASS
+
+== B2 | set level 3 twice
+  vendor: 121 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D5
+    step 2 set 3: differs, explained by D5
+      vendor: LEVEL 3
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O 52
+        -C 16
+        -C 36
+        -A bf
+        -O 52
+        -C 16
+        -C 36
+        -A aa
+        -O 52
+        -C 16
+        -C 36
+        -A ab
+        -O 52
+        -C 16
+        -C 36
+        -A cd
+        -O 52
+        -C 16
+        -C 36
+        -A ad
+        -O 52
+        -C 16
+        -C 36
+        -A ae
+        -O 52
+        -C 16
+        -C 36
+        -A af
+        -O 52
+        -C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D5
+    step 2 set 3: differs, explained by D5
+      vendor: LEVEL 3
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O 52
+        -C 16
+        -C 36
+        -A bf
+        -O 52
+        -C 16
+        -C 36
+        -A aa
+        -O 52
+        -C 16
+        -C 36
+        -A ab
+        -O 52
+        -C 16
+        -C 36
+        -A cd
+        -O 52
+        -C 16
+        -C 36
+        -A ad
+        -O 52
+        -C 16
+        -C 36
+        -A ae
+        -O 52
+        -C 16
+        -C 36
+        -A af
+        -O 52
+        -C 16
+
+== B3 | level 2 write fails at its 2nd 16h, then level 3
+  vendor: 96 cycles; chip-model protocol violations 4, program/erase 0 (parameter frame not ended by 16h (byte 36, state 3, cycle 65))
+  [core] DOCUMENTED-DIFF -- rules: D3
+    step 2 set 3: differs, explained by D3
+      vendor: LEVEL 3
+      new:    RESET | LEVEL 3
+        @@ -1,2 +1,4 @@
+        +C ff
+        +W
+         C 36
+         A cc
+  [uboot] N/A
+    n/a: the U-Boot glue's bus operations cannot fail
+
+== B4 | level 2 write fails at its 2nd 16h, then exit
+  vendor: 96 cycles; chip-model protocol violations 4, program/erase 0 (parameter frame not ended by 16h (byte 36, state 3, cycle 65))
+  [core] DOCUMENTED-DIFF -- rules: D2
+    step 2 exit: differs, explained by D2
+      vendor: LEVEL 0
+      new:    RESET | LEVEL 0
+        @@ -1,2 +1,4 @@
+        +C ff
+        +W
+         C 36
+         A cc
+  [uboot] N/A
+    n/a: the U-Boot glue's bus operations cannot fail
+
+== C0 | page clean at level 0
+  vendor: 66 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+  [uboot] PASS
+
+== C1 | page recovers at level 1
+  vendor: 107 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -49,2 +49,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -49,2 +49,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C2 | page recovers at level 2
+  vendor: 148 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -90,2 +90,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -90,2 +90,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C3 | page recovers at level 3
+  vendor: 189 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C7 | page recovers at level 7
+  vendor: 353 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -295,2 +295,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -295,2 +295,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C8 | page never recovers
+  vendor: 353 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -295,2 +295,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -295,2 +295,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C9 | page A recovers at 3, then clean page B
+  vendor: 198 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C10 | page A recovers at 3, page B at 5
+  vendor: 280 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+    step 2 read 0x12346: differs, explained by D4
+      vendor: PAGE_READ 0x12346/8192 | LEVEL 4 | PAGE_READ 0x12346/8192 | LEVEL 5 | PAGE_READ 0x12346/8192
+      new:    PAGE_READ 0x12346/8192 | LEVEL 1 | PAGE_READ 0x12346/8192 | LEVEL 2 | PAGE_READ 0x12346/8192 | LEVEL 3 | PAGE_READ 0x12346/8192 | LEVEL 4 | PAGE_READ 0x12346/8192 | LEVEL 5 | PAGE_READ 0x12346/8192 | LEVEL 0
+        @@ -1,2 +1,125 @@
+        +C 00
+        +A 00
+        +A 00
+        +A 46
+        +A 23
+        +A 01
+        +C 30
+        +W
+        +I 8192
+        +C 36
+        +A cc
+        +O 56
+        +C 16
+        +C 36
+        +A bf
+        +O 58
+        +C 16
+        +C 36
+        +A aa
+        +O 5a
+        +C 16
+        +C 36
+        +A ab
+        +O 5c
+        +C 16
+        +C 36
+        +A cd
+        +O 5e
+        +C 16
+        +C 36
+        +A ad
+        +O 60
+        +C 16
+        +C 36
+        +A ae
+        +O 62
+        +C 16
+        +C 36
+        +A af
+        +O 64
+        +C 16
+        +C 00
+        +A 00
+        +A 00
+        +A 46
+        +A 23
+        +A 01
+        +C 30
+        +W
+        +I 8192
+        +C 36
+        +A cc
+        +O 54
+        +C 16
+        +C 36
+        +A bf
+        +O 55
+        +C 16
+        +C 36
+        +A aa
+        +O 56
+        +C 16
+        +C 36
+        +A ab
+        +O 57
+        +C 16
+        +C 36
+        +A cd
+        +O 58
+        +C 16
+        +C 36
+        +A ad
+        +O 59
+        +C 16
+        +C 36
+        +A ae
+        +O 5a
+        +C 16
+        +C 36
+        +A af
+        +O 5b
+        +C 16
+        +C 00
+        +A 00
+        +A 00
+        +A 46
+        +A 23
+        +A 01
+        +C 30
+        +W
+        +I 8192
+        +C 36
+        +A cc
+        +O 52
+        +C 16
+        +C 36
+        +A bf
+        +O 52
+        +C 16
+        +C 36
+        +A aa
+        +O 52
+        +C 16
+        +C 36
+        +A ab
+        +O 52
+        +C 16
+        +C 36
+        +A cd
+        +O 52
+        +C 16
+        +C 36
+        +A ad
+        +O 52
+        +C 16
+        +C 36
+        +A ae
+        +O 52
+        +C 16
+        +C 36
+        +A af
+        +O 52
+        +C 16
+         C 00
+         A 00
+        @@ -90,2 +213,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+    step 2 read 0x12346: differs, explained by D4
+      vendor: PAGE_READ 0x12346/8192 | LEVEL 4 | PAGE_READ 0x12346/8192 | LEVEL 5 | PAGE_READ 0x12346/8192
+      new:    PAGE_READ 0x12346/8192 | LEVEL 1 | PAGE_READ 0x12346/8192 | LEVEL 2 | PAGE_READ 0x12346/8192 | LEVEL 3 | PAGE_READ 0x12346/8192 | LEVEL 4 | PAGE_READ 0x12346/8192 | LEVEL 5 | PAGE_READ 0x12346/8192 | LEVEL 0
+        @@ -1,2 +1,125 @@
+        +C 00
+        +A 00
+        +A 00
+        +A 46
+        +A 23
+        +A 01
+        +C 30
+        +W
+        +I 8192
+        +C 36
+        +A cc
+        +O 56
+        +C 16
+        +C 36
+        +A bf
+        +O 58
+        +C 16
+        +C 36
+        +A aa
+        +O 5a
+        +C 16
+        +C 36
+        +A ab
+        +O 5c
+        +C 16
+        +C 36
+        +A cd
+        +O 5e
+        +C 16
+        +C 36
+        +A ad
+        +O 60
+        +C 16
+        +C 36
+        +A ae
+        +O 62
+        +C 16
+        +C 36
+        +A af
+        +O 64
+        +C 16
+        +C 00
+        +A 00
+        +A 00
+        +A 46
+        +A 23
+        +A 01
+        +C 30
+        +W
+        +I 8192
+        +C 36
+        +A cc
+        +O 54
+        +C 16
+        +C 36
+        +A bf
+        +O 55
+        +C 16
+        +C 36
+        +A aa
+        +O 56
+        +C 16
+        +C 36
+        +A ab
+        +O 57
+        +C 16
+        +C 36
+        +A cd
+        +O 58
+        +C 16
+        +C 36
+        +A ad
+        +O 59
+        +C 16
+        +C 36
+        +A ae
+        +O 5a
+        +C 16
+        +C 36
+        +A af
+        +O 5b
+        +C 16
+        +C 00
+        +A 00
+        +A 00
+        +A 46
+        +A 23
+        +A 01
+        +C 30
+        +W
+        +I 8192
+        +C 36
+        +A cc
+        +O 52
+        +C 16
+        +C 36
+        +A bf
+        +O 52
+        +C 16
+        +C 36
+        +A aa
+        +O 52
+        +C 16
+        +C 36
+        +A ab
+        +O 52
+        +C 16
+        +C 36
+        +A cd
+        +O 52
+        +C 16
+        +C 36
+        +A ad
+        +O 52
+        +C 16
+        +C 36
+        +A ae
+        +O 52
+        +C 16
+        +C 36
+        +A af
+        +O 52
+        +C 16
+         C 00
+         A 00
+        @@ -90,2 +213,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== C11 | page A recovers at 3, page B only at 1
+  vendor: 444 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+    step 2 read 0x12346: differs, explained by D4
+      vendor: PAGE_READ 0x12346/8192 | LEVEL 4 | PAGE_READ 0x12346/8192 | LEVEL 5 | PAGE_READ 0x12346/8192 | LEVEL 6 | PAGE_READ 0x12346/8192 | LEVEL 7 | PAGE_READ 0x12346/8192 | LEVEL 0 | PAGE_READ 0x12346/8192 | LEVEL 1 | PAGE_READ 0x12346/8192
+      new:    PAGE_READ 0x12346/8192 | LEVEL 1 | PAGE_READ 0x12346/8192 | LEVEL 0
+        @@ -1,207 +1,2 @@
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 50
+        -C 16
+        -C 36
+        -A bf
+        -O 4f
+        -C 16
+        -C 36
+        -A aa
+        -O 4e
+        -C 16
+        -C 36
+        -A ab
+        -O 4d
+        -C 16
+        -C 36
+        -A cd
+        -O 4c
+        -C 16
+        -C 36
+        -A ad
+        -O 4b
+        -C 16
+        -C 36
+        -A ae
+        -O 4a
+        -C 16
+        -C 36
+        -A af
+        -O 49
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 4e
+        -C 16
+        -C 36
+        -A bf
+        -O 4c
+        -C 16
+        -C 36
+        -A aa
+        -O 4a
+        -C 16
+        -C 36
+        -A ab
+        -O 48
+        -C 16
+        -C 36
+        -A cd
+        -O 46
+        -C 16
+        -C 36
+        -A ad
+        -O 44
+        -C 16
+        -C 36
+        -A ae
+        -O 42
+        -C 16
+        -C 36
+        -A af
+        -O 40
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 4c
+        -C 16
+        -C 36
+        -A bf
+        -O 49
+        -C 16
+        -C 36
+        -A aa
+        -O 46
+        -C 16
+        -C 36
+        -A ab
+        -O 43
+        -C 16
+        -C 36
+        -A cd
+        -O 40
+        -C 16
+        -C 36
+        -A ad
+        -O 3d
+        -C 16
+        -C 36
+        -A ae
+        -O 3a
+        -C 16
+        -C 36
+        -A af
+        -O 37
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 4a
+        -C 16
+        -C 36
+        -A bf
+        -O 46
+        -C 16
+        -C 36
+        -A aa
+        -O 42
+        -C 16
+        -C 36
+        -A ab
+        -O 3e
+        -C 16
+        -C 36
+        -A cd
+        -O 3a
+        -C 16
+        -C 36
+        -A ad
+        -O 36
+        -C 16
+        -C 36
+        -A ae
+        -O 32
+        -C 16
+        -C 36
+        -A af
+        -O 2e
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+         C 00
+         A 00
+        @@ -254,2 +49,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+  [uboot] DOCUMENTED-DIFF -- rules: D4
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -131,2 +131,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+    step 2 read 0x12346: differs, explained by D4
+      vendor: PAGE_READ 0x12346/8192 | LEVEL 4 | PAGE_READ 0x12346/8192 | LEVEL 5 | PAGE_READ 0x12346/8192 | LEVEL 6 | PAGE_READ 0x12346/8192 | LEVEL 7 | PAGE_READ 0x12346/8192 | LEVEL 0 | PAGE_READ 0x12346/8192 | LEVEL 1 | PAGE_READ 0x12346/8192
+      new:    PAGE_READ 0x12346/8192 | LEVEL 1 | PAGE_READ 0x12346/8192 | LEVEL 0
+        @@ -1,207 +1,2 @@
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 50
+        -C 16
+        -C 36
+        -A bf
+        -O 4f
+        -C 16
+        -C 36
+        -A aa
+        -O 4e
+        -C 16
+        -C 36
+        -A ab
+        -O 4d
+        -C 16
+        -C 36
+        -A cd
+        -O 4c
+        -C 16
+        -C 36
+        -A ad
+        -O 4b
+        -C 16
+        -C 36
+        -A ae
+        -O 4a
+        -C 16
+        -C 36
+        -A af
+        -O 49
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 4e
+        -C 16
+        -C 36
+        -A bf
+        -O 4c
+        -C 16
+        -C 36
+        -A aa
+        -O 4a
+        -C 16
+        -C 36
+        -A ab
+        -O 48
+        -C 16
+        -C 36
+        -A cd
+        -O 46
+        -C 16
+        -C 36
+        -A ad
+        -O 44
+        -C 16
+        -C 36
+        -A ae
+        -O 42
+        -C 16
+        -C 36
+        -A af
+        -O 40
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 4c
+        -C 16
+        -C 36
+        -A bf
+        -O 49
+        -C 16
+        -C 36
+        -A aa
+        -O 46
+        -C 16
+        -C 36
+        -A ab
+        -O 43
+        -C 16
+        -C 36
+        -A cd
+        -O 40
+        -C 16
+        -C 36
+        -A ad
+        -O 3d
+        -C 16
+        -C 36
+        -A ae
+        -O 3a
+        -C 16
+        -C 36
+        -A af
+        -O 37
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 4a
+        -C 16
+        -C 36
+        -A bf
+        -O 46
+        -C 16
+        -C 36
+        -A aa
+        -O 42
+        -C 16
+        -C 36
+        -A ab
+        -O 3e
+        -C 16
+        -C 36
+        -A cd
+        -O 3a
+        -C 16
+        -C 36
+        -A ad
+        -O 36
+        -C 16
+        -C 36
+        -A ae
+        -O 32
+        -C 16
+        -C 36
+        -A af
+        -O 2e
+        -C 16
+        -C 00
+        -A 00
+        -A 00
+        -A 46
+        -A 23
+        -A 01
+        -C 30
+        -W
+        -I 8192
+        -C 36
+        -A cc
+        -O 58
+        -C 16
+        -C 36
+        -A bf
+        -O 5b
+        -C 16
+        -C 36
+        -A aa
+        -O 5e
+        -C 16
+        -C 36
+        -A ab
+        -O 61
+        -C 16
+        -C 36
+        -A cd
+        -O 64
+        -C 16
+        -C 36
+        -A ad
+        -O 67
+        -C 16
+        -C 36
+        -A ae
+        -O 6a
+        -C 16
+        -C 36
+        -A af
+        -O 6d
+        -C 16
+         C 00
+         A 00
+        @@ -254,2 +49,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+
+== D1 | exit at level 0
+  vendor: 89 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D2
+    step 1 exit: differs, explained by D2
+      vendor: LEVEL 0
+      new:    RESET | LEVEL 0
+        @@ -1,2 +1,4 @@
+        +C ff
+        +W
+         C 36
+         A cc
+  [uboot] DOCUMENTED-DIFF -- rules: D2
+    step 1 exit: differs, explained by D2
+      vendor: LEVEL 0
+      new:    RESET | LEVEL 0
+        @@ -1,2 +1,4 @@
+        +C ff
+        +W
+         C 36
+         A cc
+
+== D2 | exit after a page that never recovered
+  vendor: 385 cycles; chip-model protocol violations 0, program/erase 0
+  [core] DOCUMENTED-DIFF -- rules: D4, D2
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -295,2 +295,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+    step 2 exit: differs, explained by D2
+      vendor: LEVEL 0
+      new:    RESET | LEVEL 0
+        @@ -1,2 +1,4 @@
+        +C ff
+        +W
+         C 36
+         A cc
+  [uboot] DOCUMENTED-DIFF -- rules: D4, D2
+    step 1 read 0x12345: differs, explained by D4
+      vendor: PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192
+      new:    PAGE_READ 0x12345/8192 | LEVEL 1 | PAGE_READ 0x12345/8192 | LEVEL 2 | PAGE_READ 0x12345/8192 | LEVEL 3 | PAGE_READ 0x12345/8192 | LEVEL 4 | PAGE_READ 0x12345/8192 | LEVEL 5 | PAGE_READ 0x12345/8192 | LEVEL 6 | PAGE_READ 0x12345/8192 | LEVEL 7 | PAGE_READ 0x12345/8192 | LEVEL 0
+        @@ -295,2 +295,34 @@
+         W
+         I 8192
+        +C 36
+        +A cc
+        +O 58
+        +C 16
+        +C 36
+        +A bf
+        +O 5b
+        +C 16
+        +C 36
+        +A aa
+        +O 5e
+        +C 16
+        +C 36
+        +A ab
+        +O 61
+        +C 16
+        +C 36
+        +A cd
+        +O 64
+        +C 16
+        +C 36
+        +A ad
+        +O 67
+        +C 16
+        +C 36
+        +A ae
+        +O 6a
+        +C 16
+        +C 36
+        +A af
+        +O 6d
+        +C 16
+    step 2 exit: differs, explained by D2
+      vendor: LEVEL 0
+      new:    RESET | LEVEL 0
+        @@ -1,2 +1,4 @@
+        +C ff
+        +W
+         C 36
+         A cc
+
+== E1 | values, example table
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E2 | values, only 00 7f 80 ff 01 7e 81 fe
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E3 | values, levels = level 0 - 6L (wrapping)
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E4 | values, rows crossing 7f/80 and ff/00
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E5 | values, random table 1
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E6 | values, random table 2
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E7 | values, random table 3
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+
+== E8 | values, random table 4
+  vendor: 313 cycles; chip-model protocol violations 0, program/erase 0
+  [core] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+  [uboot] PASS
+    register values: 64/64 equal (vendor = new = OTP)
+

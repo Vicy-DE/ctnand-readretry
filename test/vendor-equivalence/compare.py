@@ -299,8 +299,10 @@ def predict(sc, st, vt, tr):
                 # saved table used: V skipped the OTP; the new code reads it
                 t = [tok_otp()] * n_s + ([tok_level(table[0], table)] if s_ok else [])
                 v_ok, n_v = s_ok, n_s
+        # V: n_v reads, then a level write in any case (VS:366-367);
+        # new: n_s reads, a level write only after a valid table
         shape_v = [x.kind for x in t]
-        if shape_v == ['OTP_READ'] * n_v + ['LEVEL'] and (n_v, v_ok) != (n_s, s_ok):
+        if shape_v == ['OTP_READ'] * n_v + ['LEVEL'] and (n_v != n_s or not s_ok):
             fired.append('D1' if v_ok else 'U2')
             t = [tok_otp()] * n_s + (t[-1:] if s_ok else [])
         tr.enabled = s_ok
@@ -368,14 +370,19 @@ def diff_lines(a, b, an, bn):
 
 
 def compare(v, n):
-    """-> verdict, fired rules (ordered), detail lines, per-step results"""
+    """-> verdict, fired rules (ordered), detail lines, absent rules
+
+    "absent": a step identical to the vendor's although SPEC predicts a
+    documented deviation there (the new code does what V does, not what
+    SPEC says). Still PASS against the vendor, but marked "!Dn".
+    """
     if n.na:
         return 'N/A', [], ['  n/a: ' + n.na], []
     if v.pre or n.pre:
         return 'UNDOCUMENTED-DIFF', ['R'], ['  cycles before the first step'], []
     if [(s.idx, s.kind, s.arg) for s in v.steps] != [(s.idx, s.kind, s.arg) for s in n.steps]:
         return 'UNDOCUMENTED-DIFF', ['R'], ['  step lists differ'], []
-    tr, fired_all, detail, steps, residue = Track(), [], [], [], False
+    tr, fired_all, detail, absent, residue = Track(), [], [], [], False
     for sv, sn in zip(v.steps, n.steps):
         vt, nt = tokenize(sv.cycles, v.table), tokenize(sn.cycles, n.table)
         pred, fired = predict(v, sv, vt, tr)
@@ -383,18 +390,16 @@ def compare(v, n):
         explained = flat(pred) == sn.cycles
         head = '  step %d %s%s: ' % (sv.idx, sv.kind, ' ' + sv.arg if sv.arg else '')
         if same:
-            steps.append((sv, 'identical', []))
             if not explained:
-                detail.append(head + 'identical (note: rules %s predicted a difference)'
-                              % ','.join(fired))
+                absent += [r for r in fired if r not in absent]
+                detail.append(head + 'identical to the vendor, but SPEC predicts %s here '
+                              '(documented deviation absent)' % ', '.join(fired))
             continue
         if explained:
-            steps.append((sv, 'explained', fired))
             detail.append(head + 'differs, explained by %s' % ', '.join(fired))
         else:
             residue = True
             fired = fired + ['R']
-            steps.append((sv, 'residue', fired))
             detail.append(head + 'differs, NOT explained%s'
                           % (' (rules tried: %s)' % ', '.join(fired[:-1]) if fired[:-1] else ''))
             detail += ['      ' + x for x in diff_lines(
@@ -407,10 +412,10 @@ def compare(v, n):
             if r not in fired_all:
                 fired_all.append(r)
     if not fired_all and not residue:
-        return 'PASS', [], detail, steps
+        return 'PASS', [], detail, absent
     if residue or any(RULES[r][0] == 'undocumented' for r in fired_all):
-        return 'UNDOCUMENTED-DIFF', fired_all, detail, steps
-    return 'DOCUMENTED-DIFF', fired_all, detail, steps
+        return 'UNDOCUMENTED-DIFF', fired_all, detail, absent
+    return 'DOCUMENTED-DIFF', fired_all, detail, absent
 
 
 def level_values(sc):
@@ -467,7 +472,7 @@ def run(vendor, news, report, strict, quiet=False):
             n = ns[name].get(sid)
             if n is None:
                 raise SystemExit('%s: scenario %s missing' % (name, sid))
-            verdict, fired, detail, _ = compare(v, n)
+            verdict, fired, detail, absent = compare(v, n)
             nv, npe = n.violations()
             if not n.na and (nv or npe):
                 verdict = 'UNDOCUMENTED-DIFF'
@@ -476,9 +481,10 @@ def run(vendor, news, report, strict, quiet=False):
                               % (nv, npe, n.footer))
             if verdict == 'UNDOCUMENTED-DIFF':
                 any_undoc = True
-            row.append(verdict + (' (%s)' % ','.join(fired) if fired else ''))
+            marks = fired + ['!' + r for r in absent]
+            row.append(verdict + (' (%s)' % ','.join(marks) if marks else ''))
             sect.append('  [%s] %s%s' % (name, verdict,
-                                         ' -- rules: ' + ', '.join(fired) if fired else ''))
+                                         ' -- rules: ' + ', '.join(marks) if marks else ''))
             sect += ['  ' + d for d in detail]
             vc = values_check(v, n)
             if vc:
@@ -517,11 +523,15 @@ def selftest(vendor, news):
     core = dict(news)['core']
     base = parse(core)
 
+    def outcome(sid, n):
+        verdict, _, _, absent = compare(vs[sid], n)
+        return verdict + ''.join(' !' + r for r in absent)
+
     def mutate(sid, step_kind, fn):
         n = copy.deepcopy(base[sid])
         st = next(s for s in n.steps if s.kind == step_kind)
         st.cycles = fn(list(st.cycles))
-        return compare(vs[sid], n)[0]
+        return outcome(sid, n)
 
     def drop_first_reset(c):
         i = c.index('C ff')
@@ -545,28 +555,46 @@ def selftest(vendor, news):
         i = c.index('A cc')
         return c[:i + 1] + ['A 00'] + c[i + 1:]
 
+    def exec_op_trap(c):
+        # SPEC §9.1: [ADDR CC, DOUT 4D, CMD 16] as one sunxi operation
+        i = c.index('A cc')
+        assert c[i + 1:i + 3] == ['O 4d', 'C 16']
+        return c[:i] + ['C 16', 'A cc', 'O 4d'] + c[i + 3:]
+
+    def single_frame(c):
+        # the RFC's framing: one 36h ... 16h frame for all eight registers
+        i = c.index('C 36')
+        regs, vals = c[i + 1:i + 32:4], c[i + 2:i + 32:4]
+        merged = ['C 36'] + [x for p in zip(regs, vals) for x in p] + ['C 16']
+        return c[:i] + merged + c[i + 32:]
+
+    # removing a documented deviation makes the step equal to the vendor's:
+    # PASS against V, marked with the deviation SPEC predicts there
+    U = 'UNDOCUMENTED-DIFF'
     cases = [
-        ('D1', 'exit', 'restore without FFh', drop_first_reset),
-        ('B1', 'set', 'one level value changed', change_dout),
-        ('A1', 'init', 'two register frames swapped', swap_frames),
-        ('C3', 'read', 'no return to level 0', drop_last_level),
-        ('B1', 'set', 'extra 16h inside a level write', extra_apply),
-        ('E2', 'set', 'register address sent as 2 cycles', two_addr_cycles),
-        ('B3', 'set', 'no FFh after the failed write', lambda c: c),
+        ('D1', 'exit', 'restore without FFh', drop_first_reset, 'PASS !D2'),
+        ('C3', 'read', 'no return to level 0', drop_last_level, 'PASS !D4'),
+        ('B3', 'set#2', 'no FFh after the failed write', drop_first_reset, 'PASS !D3'),
+        ('B1', 'set', 'one level value changed', change_dout, U),
+        ('A1', 'init', 'two register frames swapped', swap_frames, U),
+        ('B1', 'set', 'extra 16h inside a level write', extra_apply, U),
+        ('E2', 'set', 'register address sent as 2 cycles', two_addr_cycles, U),
+        ('A1', 'init', '16h before CC/4D (exec_op trap)', exec_op_trap, U),
+        ('B1', 'set', 'one frame for all 8 registers', single_frame, U),
     ]
     fails = 0
-    for sid, kind, what, fn in cases:
-        if sid == 'B3':
-            # second set step: remove the FFh the new code sends
+    for sid, kind, what, fn, want in cases:
+        if kind == 'set#2':
             n = copy.deepcopy(base[sid])
             st = [s for s in n.steps if s.kind == 'set'][1]
-            st.cycles = drop_first_reset(list(st.cycles))
-            verdict = compare(vs[sid], n)[0]
+            st.cycles = fn(list(st.cycles))
+            got = outcome(sid, n)
         else:
-            verdict = mutate(sid, kind, fn)
-        ok = verdict == 'UNDOCUMENTED-DIFF'
+            got = mutate(sid, kind, fn)
+        ok = got == want
         fails += not ok
-        print('selftest %-4s %-36s -> %-18s %s' % (sid, what, verdict, 'ok' if ok else 'MISSED'))
+        print('selftest %-4s %-36s -> %-18s %s' % (sid, what, got,
+                                                   'ok' if ok else 'MISSED (want %s)' % want))
     print('selftest: %d of %d mutations detected' % (len(cases) - fails, len(cases)))
     return 1 if fails else 0
 
