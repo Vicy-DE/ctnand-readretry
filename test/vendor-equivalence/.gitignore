@@ -1,0 +1,3 @@
+# build products and the fetched vendor tree
+build/
+__pycache__/
