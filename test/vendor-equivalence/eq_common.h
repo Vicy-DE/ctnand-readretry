@@ -30,9 +30,10 @@
 #include "hynix_rr.h"
 #include "hynix_model.h"
 
-#define EQ_RAW_BYTES	(HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES)
+#define EQ_RAW_BYTES	HYNIX_RR_RAW_BYTES
 #define EQ_PAGE_BYTES	8192u
 #define EQ_MAX_STEPS	16
+#define EQ_FAULT_EVERY	(-1)
 
 enum eq_step_kind {
 	EQ_END = 0,
@@ -74,7 +75,8 @@ struct eq_step {
 	int arg;		/* EQ_SET: level */
 	uint32_t row;		/* EQ_READ: row address */
 	uint8_t mask;		/* EQ_READ: levels at which the page decodes */
-	int fault_cmd16;	/* EQ_SET: drop the n-th "C 16" transaction */
+	int fault_cmd16;	/* EQ_INIT, EQ_SET: the n-th "C 16" transaction of
+				   the step times out; EQ_FAULT_EVERY: all */
 };
 
 struct eq_scenario {
@@ -107,6 +109,9 @@ struct eq_state {
 };
 
 extern struct eq_state eq;
+
+/* run(@sc) for every scenario, each in its own process; main()'s status */
+int eq_run_all(void (*run)(const struct eq_scenario *sc));
 
 /* scenario set-up: builds the table and OTP, initialises @chip */
 void eq_begin(const struct eq_scenario *sc, struct hm_chip *chip,

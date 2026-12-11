@@ -59,6 +59,48 @@ refuses with `read-back after writing level 0 is …`, 37h may be unsupported
 on this chip, or the writes had no effect: power-cycle, reload without
 `readback=1`, and let step 3 decide which of the two it is.
 
+A bus error in an OTP read is retried within the five attempts (SPEC §3.3);
+`dmesg` then shows `earlier OTP read attempt(s) ended with a bus error` and
+`state` shows `bus errors N`. Treat that like attempts > 1: note it, and find
+the cause (timings, R/B# line) before enabling in step 5.
+
+## 1b. Vendor's saved table in blocks 8-11 (only where it survives)
+
+Allwinner's boot0 keeps a copy of the table in page 0 of blocks 8, 9, 10 or
+11 and, when it finds one, uses it instead of reading the OTP page (SPEC §3.3
+deviation 1). Where such a copy still exists it is an independent second
+source for the table of step 1.
+
+- **Applies only** to a board whose blocks 8-11 still hold the vendor's
+  content (factory Android/Lubuntu NAND image, never repartitioned). Boards
+  that ran the earlier ct4 chain had blocks 6-11 overwritten by the kernel:
+  no saved table survives there, skip this step.
+- **Read-only.** Nothing is written or erased; do not "repair" anything here.
+
+```sh
+# block n starts at n * 2 MiB; M0 = the mtd device that starts at offset 0
+# (mtd-utils 2.x option names)
+for n in 8 9 10 11; do
+	nanddump --noecc --oob -s $((n * 0x200000)) -l 8192 -f /root/blk$n-raw.bin $M0
+done
+```
+
+These are raw dumps (no ECC, with OOB), kept as evidence. The page is stored
+in boot0's 1 KiB format (`PHY_SimpleRead_1K()`, VS:335), which mainline's
+data-area ECC does not decode; to compare contents, decode it with a reader
+for boot0-format pages (the vendor kernel or its tools). A valid saved copy
+has spare bytes `00 4F 4F 42`, 64 value bytes and then their 64 inverses
+(VS:337-349).
+
+Expected: the 64 value bytes equal bytes 2..65 of `otp_raw.bin` (copy 0 of
+the OTP table, the rows of `$D/table`).
+
+STOP if a decoded saved copy differs from the OTP table: the vendor boot0 on
+this board ran with other thresholds than the ones this module would write.
+Keep both and resolve that first. If the page cannot be decoded, or no block
+has the `00 4F 4F 42` mark, note it and go on: this step adds confidence, it
+does not gate.
+
 ## 2. Baseline at level 0
 
 ```sh

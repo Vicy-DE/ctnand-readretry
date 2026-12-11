@@ -20,8 +20,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "eq_common.h"
 #include "nand_type.h"
@@ -116,29 +114,5 @@ static void run_scenario(const struct eq_scenario *sc)
 
 int main(void)
 {
-	unsigned int i;
-	int status;
-	pid_t pid;
-
-	for (i = 0; i < eq_nscenarios; i++) {
-		fflush(stdout);
-		pid = fork();
-		if (pid < 0) {
-			perror("fork");
-			return 2;
-		}
-		if (!pid) {
-			run_scenario(&eq_scenarios[i]);
-			fflush(stdout);
-			_exit(0);
-		}
-		if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) ||
-		    WEXITSTATUS(status)) {
-			printf("-- HARNESS FAILURE in %s (status 0x%x)\n\n",
-			       eq_scenarios[i].id, status);
-			fflush(stdout);
-			return 1;
-		}
-	}
-	return 0;
+	return eq_run_all(run_scenario);
 }

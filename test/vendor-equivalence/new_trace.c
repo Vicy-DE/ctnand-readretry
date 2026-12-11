@@ -30,15 +30,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 #include "eq_common.h"
 
 #ifdef VARIANT_UBOOT
-#include "uboot_env.h"
-int nand_hynix_h27ucg8t2atr_rr_init(struct nand_chip *chip);
-void nand_hynix_rr_quiesce(void);
+#include "uboot_env.h"	/* also declares the glue's two entry points */
 #endif
 
 static bool enabled;	/* read-retry installed after init */
@@ -155,8 +151,9 @@ static void do_init(void)
 	enabled = !ret;
 	if (enabled)
 		hynix_rr_state_init(&state);
-	eq_note("hynix_rr_init_chip returned %d after %u attempts (%s), read-retry %s",
-		ret, res.attempts, hynix_rr_verdict_str(res.info.verdict),
+	eq_note("hynix_rr_init_chip returned %d after %u attempts, %u with a bus error (%s), read-retry %s",
+		ret, res.attempts, res.bus_errors,
+		hynix_rr_verdict_str(res.info.verdict),
 		enabled ? "enabled" : "not enabled");
 }
 
@@ -257,29 +254,5 @@ static void run_scenario(const struct eq_scenario *sc)
 
 int main(void)
 {
-	unsigned int i;
-	int status;
-	pid_t pid;
-
-	for (i = 0; i < eq_nscenarios; i++) {
-		fflush(stdout);
-		pid = fork();
-		if (pid < 0) {
-			perror("fork");
-			return 2;
-		}
-		if (!pid) {
-			run_scenario(&eq_scenarios[i]);
-			fflush(stdout);
-			_exit(0);
-		}
-		if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) ||
-		    WEXITSTATUS(status)) {
-			printf("-- HARNESS FAILURE in %s (status 0x%x)\n\n",
-			       eq_scenarios[i].id, status);
-			fflush(stdout);
-			return 1;
-		}
-	}
-	return 0;
+	return eq_run_all(run_scenario);
 }

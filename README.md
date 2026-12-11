@@ -27,8 +27,9 @@ were derived from Allwinner's boot0 source and a 2014 kernel RFC (SPEC,
 
 | Check | Result |
 |---|---|
-| `make check`: parser, retry stepping, U-Boot glue, wire traces | 106 514 checks pass; 62 traced scenarios (2079 bus cycles) equal the golden file |
+| `make check`: parser, retry stepping, U-Boot glue, wire traces | 106 575 checks pass; 63 traced scenarios (2818 bus cycles) equal the golden file |
 | `make qemu-check`: the real module in the stock Debian 6.12.121 kernel on a simulated sunxi controller | 89 checks pass, no kernel warning; 3711 traced bus cycles equal the golden file |
+| `make vendor-check`: Allwinner's boot0 code, compiled unmodified, against this code on the same chip model | 36 scenarios: 13 cycle-identical, 23 differ only by the deviations SPEC.md documents, 0 undocumented; comparator self-test 10/10 |
 | `tools/build-kmod.sh`: module for 6.12.121 and 6.18.38, plain and `W=1` | 0 warnings; vermagic and all symbol CRCs match the Debian kernel |
 | `uboot/build-check.sh`: P6 on U-Boot 2023.01 | applies without fuzz; Cubietruck builds with the option default, on and off; 0 warnings in touched files |
 
@@ -57,8 +58,9 @@ validation leaves the NAND working exactly as before.
 | `test/test_otp_parse.c` | table parsing and validation, including a randomised comparison with the vendor's rule |
 | `test/test_retry_model.c` | sequences on a bus model of the chip; retry stepping through a transcription of the core's loop; probe failures; aborts |
 | `test/test_uboot_glue.c`, `test/uboot_env.[ch]`, `test/uboot_shim/` | the U-Boot glue on transcriptions of U-Boot's `nand_command_lp()` and sunxi `cmd_ctrl` |
-| `test/test_wire_trace.c`, `test/wire_trace.golden` | every bus cycle of 62 scenarios, compared with the recorded trace |
+| `test/test_wire_trace.c`, `test/wire_trace.golden` | every bus cycle of 63 scenarios, compared with the recorded trace |
 | `test/hynix_model.[ch]`, `test/sunxi_nfc_model.[ch]` | strict bus model of the chip; NFC command word → bus cycles |
+| `test/vendor-equivalence/` | the vendor's boot0 read-retry code on a mock controller, run through the same scenarios as this code; every trace difference must be a deviation SPEC.md documents |
 | `test/qemu/` | `simsunxi` (simulated sunxi controller with the chip model), the guest's `/init`, the runner and its golden wire trace |
 
 ## Build and test
@@ -66,6 +68,7 @@ validation leaves the NAND working exactly as before.
 ```sh
 make check                     # all userspace tests (host gcc), a few seconds
 make qemu-check                # the module inside QEMU, see below
+make vendor-check              # bus traces against Allwinner's boot0 code
 make sequences                 # what the code can put on the bus
 tools/build-kmod.sh            # module for 6.12.121 and 6.18.38, with ABI check
 uboot/mkpatch.sh && uboot/build-check.sh   # regenerate P6, apply to a copy, build

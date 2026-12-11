@@ -14,8 +14,9 @@
 #
 # Verdict per scenario: PASS (identical), DOCUMENTED-DIFF (all differences
 # explained by D rules, i.e. deviations SPEC.md documents), UNDOCUMENTED-DIFF
-# (a U rule fired: a difference SPEC.md does not document, or an unexplained
-# residue), N/A (the variant cannot run the scenario).
+# (an unexplained residue R, or a rule of class "undocumented": none at
+# present, D6-D8 were U1-U3 until SPEC.md covered them), N/A (the variant
+# cannot run the scenario).
 #
 # Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
 
@@ -30,6 +31,10 @@ OTP_READ = ('C ff|W|C 36|A ff|O 40|A cc|O 4d|C 16|C 17|C 04|C 19|C 00|'
             'A 00|A 00|A 00|A 02|A 00|C 30|W|I 2|I 1024|C ff|W|C 38|W').split('|')
 RESET = ['C ff', 'W']
 OTP_EXIT = ['C ff', 'W', 'C 38', 'W']
+OTP_ATTEMPTS = 5
+# an OTP read whose entry 16h timed out, as SPEC §3.3 has it: the cycles
+# before that operation, then the exit sequence
+OTP_READ_NO_16 = OTP_READ[:OTP_READ.index('C 16')] + OTP_EXIT
 PROBE_ROWS = [0x800, 0x900, 0xa00, 0xb00]   # page 0 of blocks 8..11
 CYCLE_RE = re.compile(r'^(C [0-9a-f]{2}|A [0-9a-f]{2}|O [0-9a-f]{2}|I \d+|W)$')
 
@@ -51,23 +56,24 @@ RULES = {
            '(VS:184-225)'),
     'D5': ('documented', 'SPEC §5.1 ("does not write a level again")',
            'a level the chip is known to hold is not written again'),
-    'U1': ('undocumented', 'not in SPEC.md (SPEC §5.1 cites VS:366-367 only)',
-           'boot0 PHY_GetDefaultParam() first reads page 0 of blocks 8..11 '
-           '(1 KiB) for a saved table with spare 00 4f 4f 42; if found it '
-           'neither reads the OTP nor writes level 0 (VS:325-363)'),
-    'U2': ('undocumented', 'not in SPEC.md (SPEC §3.3/§5.1 imply V writes '
-           'level 0 only after a valid table)',
-           'V writes level 0 and keeps using the table even when no OTP read '
-           'validated: NFC_GetDefaultParam() returns 0 after 5 failed reads '
+    'D6': ('documented', 'SPEC §3.3 deviation 1',
+           'the OTP page is always read: boot0 PHY_GetDefaultParam() first '
+           'reads page 0 of blocks 8..11 (1 KiB) for a saved table with spare '
+           '00 4f 4f 42; if found it neither reads the OTP nor writes level 0 '
+           '(VS:325-363)'),
+    'D7': ('documented', 'SPEC §3.3 deviation 2, §8',
+           'nothing is written without a valid table: V writes level 0 and '
+           'keeps using the table even when no OTP read validated, '
+           'NFC_GetDefaultParam() returns 0 after 5 failed reads '
            '(V:1279-1302) and NFC_SetDefaultParam() follows unconditionally '
            '(VS:366-367); the values are whatever the last scan left in '
            'hynix_read_retry_otp_value'),
-    'U3': ('undocumented', 'not in SPEC.md (SPEC §3.3 states the new '
-           'behaviour and cites V for the attempts, not that V differs)',
-           'a controller timeout during the OTP read: the new code stops the '
-           'entry, sends the exit (FFh, 38h) and gives up (read-retry stays '
-           'off); V ignores every _wait_cmd_finish() result of the OTP read '
-           '(V:955-1075), sends the rest of the sequence and retries'),
+    'D8': ('documented', 'SPEC §3.3 (bus error = failed attempt, deviation 3)',
+           'a controller timeout during the OTP read ends that attempt: the '
+           'new code stops at the failing operation, sends the exit (FFh, '
+           '38h) and uses the next of the 5 attempts; V ignores every '
+           '_wait_cmd_finish() result of the OTP read (V:955-1075) and sends '
+           'the rest of the sequence into the open frame before it retries'),
     'R': ('undocumented', '-', 'unexplained residue (see the diff)'),
 }
 
@@ -76,7 +82,7 @@ class Step:
     def __init__(self, idx, kind, arg):
         self.idx, self.kind, self.arg = idx, kind, arg
         self.meta, self.notes, self.cycles = [], [], []
-        self.fault_at = None    # cycle index where an injected fault hit
+        self.fault_at = None    # cycle index where the first injected fault hit
 
 
 class Scenario:
@@ -121,7 +127,8 @@ def parse(path):
             elif line.startswith('#'):
                 if cur.steps:
                     cur.steps[-1].notes.append(line)
-                    if line.startswith('# note fault:'):
+                    if (line.startswith('# note fault:')
+                            and cur.steps[-1].fault_at is None):
                         cur.steps[-1].fault_at = len(cur.steps[-1].cycles)
             elif CYCLE_RE.match(line):
                 (cur.steps[-1].cycles if cur.steps else cur.pre).append(line)
@@ -282,10 +289,19 @@ class Track:
     """What earlier steps established, as both sides see it."""
     def __init__(self):
         self.enabled = None     # new code: read-retry installed
-        self.off_rule = None    # D1 or U2: why it is not
+        self.off_rule = None    # D1, D7 or D8: why it is not
         self.n_level = 0        # new code's tracked level, None = unknown
         self.v_rc = 0           # vendor RetryCount
         self.v_level = 0        # level the vendor last wrote (None = no level)
+
+
+def vendor_level(vt):
+    """level the chip holds after V's init: the last one written, None if
+    that is no row of the table, 0 (power-on) if none was written"""
+    lv = [x for x in vt if x.kind == 'LEVEL']
+    if not lv:
+        return 0
+    return next((lvl for lvl in range(8) if lv[-1].label == 'LEVEL %d' % lvl), None)
 
 
 def predict(sc, st, vt, tr):
@@ -293,11 +309,25 @@ def predict(sc, st, vt, tr):
     table, fired = sc.table, []
     kind = st.kind
 
-    if kind == 'init' and st.fault_at is not None:
-        # SPEC §3.1-3.3: stop at the failing operation, exit, no retry
-        fired.append('U3')
-        tr.enabled, tr.off_rule, tr.n_level = False, 'U3', None
-        return tokenize(st.cycles[:st.fault_at] + OTP_EXIT, table), fired
+    if kind == 'init' and any(m.startswith('fault c16') for m in st.meta):
+        # SPEC §3.3: a timed-out entry 16h ends that attempt (the cycles
+        # before it, then the exit); the remaining attempts follow, and
+        # level 0 only after a valid table
+        fired.append('D8')
+        every = 'fault c16 every' in st.meta
+        failed = OTP_ATTEMPTS if every else 1
+        att = parse_attempts(st.meta)[:OTP_ATTEMPTS - failed]
+        s_ok = any(a[1] for a in att)
+        n_s = next((i + 1 for i, a in enumerate(att) if a[1]), len(att))
+        cyc = OTP_READ_NO_16 * failed + OTP_READ * n_s
+        if s_ok:
+            cyc += level_cycles(table[0])
+        else:
+            fired.append('D7')      # V writes a level all the same
+        tr.enabled, tr.off_rule = s_ok, None if s_ok else 'D8'
+        tr.n_level = 0 if s_ok else None
+        tr.v_level = vendor_level(vt)
+        return tokenize(cyc, table), fired
 
     if kind == 'init':
         att = parse_attempts(st.meta)
@@ -310,7 +340,7 @@ def predict(sc, st, vt, tr):
                and t[probes] == tok_page(PROBE_ROWS[min(probes, 3)], 1024)):
             probes += 1
         if probes:
-            fired.append('U1')
+            fired.append('D6')
             t = t[probes:]
             if not any(x.kind == 'OTP_READ' for x in t) and not t:
                 # saved table used: V skipped the OTP; the new code reads it
@@ -320,14 +350,12 @@ def predict(sc, st, vt, tr):
         # new: n_s reads, a level write only after a valid table
         shape_v = [x.kind for x in t]
         if shape_v == ['OTP_READ'] * n_v + ['LEVEL'] and (n_v != n_s or not s_ok):
-            fired.append('D1' if v_ok else 'U2')
+            fired.append('D1' if v_ok else 'D7')
             t = [tok_otp()] * n_s + (t[-1:] if s_ok else [])
         tr.enabled = s_ok
-        tr.off_rule = None if s_ok else ('D1' if v_ok else 'U2')
+        tr.off_rule = None if s_ok else ('D1' if v_ok else 'D7')
         tr.n_level = 0 if s_ok else None
-        lv = [x for x in vt if x.kind == 'LEVEL']
-        tr.v_level = (next((lvl for lvl in range(8) if lv and lv[-1].label == 'LEVEL %d' % lvl), None)
-                      if lv else 0)
+        tr.v_level = vendor_level(vt)
         return t, fired
 
     if not tr.enabled:
@@ -589,6 +617,10 @@ def selftest(vendor, news):
         merged = ['C 36'] + [x for p in zip(regs, vals) for x in p] + ['C 16']
         return c[:i] + merged + c[i + 32:]
 
+    def no_second_attempt(c):
+        # the behaviour before SPEC §3.3 made a bus error a failed attempt
+        return c[:len(OTP_READ_NO_16)]
+
     # removing a documented deviation makes the step equal to the vendor's:
     # PASS against V, marked with the deviation SPEC predicts there
     U = 'UNDOCUMENTED-DIFF'
@@ -602,6 +634,7 @@ def selftest(vendor, news):
         ('E2', 'set', 'register address sent as 2 cycles', two_addr_cycles, U),
         ('A1', 'init', '16h before CC/4D (exec_op trap)', exec_op_trap, U),
         ('B1', 'set', 'one frame for all 8 registers', single_frame, U),
+        ('A12', 'init', 'no retry after a timed-out 16h', no_second_attempt, U),
     ]
     fails = 0
     for sid, kind, what, fn, want in cases:

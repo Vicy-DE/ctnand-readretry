@@ -9,6 +9,8 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "eq_common.h"
 
@@ -20,6 +22,7 @@ struct eq_state eq;
 #define SET(l)		{ .kind = EQ_SET, .arg = (l) }
 #define SET_FAIL(l, n)	{ .kind = EQ_SET, .arg = (l), .fault_cmd16 = (n) }
 #define INIT_FAIL(n)	{ .kind = EQ_INIT, .fault_cmd16 = (n) }
+#define INIT_FAIL_ALL	{ .kind = EQ_INIT, .fault_cmd16 = EQ_FAULT_EVERY }
 #define READ(r, m)	{ .kind = EQ_READ, .row = (r), .mask = (m) }
 #define EXIT		{ .kind = EQ_EXIT }
 #define LEVELS_1_7_0	SET(1), SET(2), SET(3), SET(4), SET(5), SET(6), SET(7), SET(0)
@@ -60,8 +63,10 @@ const struct eq_scenario eq_scenarios[] = {
 	  .steps = { INIT } },
 	{ .id = "A11", .title = "all copies bad; page that needs level 2",
 	  .otp = OTP_ALL_BAD, .steps = { INIT, READ(ROW_A, 0xfc) } },
-	{ .id = "A12", .title = "OTP read, entry 16h times out once",
+	{ .id = "A12", .title = "OTP read, entry 16h times out once (transient)",
 	  .uboot_na = NO_UBOOT_FAULT, .steps = { INIT_FAIL(1) } },
+	{ .id = "A13", .title = "OTP read, every 16h times out; exit",
+	  .uboot_na = NO_UBOOT_FAULT, .steps = { INIT_FAIL_ALL, EXIT } },
 
 	/* B: setting levels */
 	{ .id = "B1", .title = "set levels 1..7, then 0",
@@ -353,7 +358,9 @@ void eq_step(unsigned int idx)
 		if (eq.sc->entry == EQ_ENTRY_BOOT0)
 			printf("# meta boot0-entry saved-block %u\n",
 			       eq.sc->saved_block);
-		if (st->fault_cmd16)
+		if (st->fault_cmd16 == EQ_FAULT_EVERY)
+			printf("# meta fault c16 every\n");
+		else if (st->fault_cmd16)
 			printf("# meta fault c16 %d\n", st->fault_cmd16);
 		break;
 	case EQ_SET:
@@ -413,7 +420,8 @@ bool eq_fault_take(const struct hynix_rr_cycle *cy, int n)
 		return false;
 	if (n != 1 || cy[0].type != HYNIX_RR_CY_CMD || cy[0].byte != 0x16)
 		return false;
-	if (++eq.cmd16_seen != eq.step->fault_cmd16)
+	if (++eq.cmd16_seen != eq.step->fault_cmd16 &&
+	    eq.step->fault_cmd16 != EQ_FAULT_EVERY)
 		return false;
 	eq_note("fault: 'C 16' transaction #%d of this step not executed, controller timeout",
 		eq.cmd16_seen);
@@ -479,4 +487,40 @@ void eq_probe_result(uint32_t row, uint8_t *main, uint8_t *spare)
 		memset(spare, 0xff, 4);
 		eq_note("block %u page 0 holds no saved table (spare ff ff ff ff)", blk);
 	}
+}
+
+/* --- runner ----------------------------------------------------------------- */
+
+/*
+ * Run every scenario in a process of its own, so that each one starts from
+ * the initial state of the code under test (the vendor code keeps its retry
+ * count and table in globals). Returns the exit status for main().
+ */
+int eq_run_all(void (*run)(const struct eq_scenario *sc))
+{
+	unsigned int i;
+	int status;
+	pid_t pid;
+
+	for (i = 0; i < eq_nscenarios; i++) {
+		fflush(stdout);
+		pid = fork();
+		if (pid < 0) {
+			perror("fork");
+			return 2;
+		}
+		if (!pid) {
+			run(&eq_scenarios[i]);
+			fflush(stdout);
+			_exit(0);
+		}
+		if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) ||
+		    WEXITSTATUS(status)) {
+			printf("-- HARNESS FAILURE in %s (status 0x%x)\n\n",
+			       eq_scenarios[i].id, status);
+			fflush(stdout);
+			return 1;
+		}
+	}
+	return 0;
 }

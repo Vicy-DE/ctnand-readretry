@@ -5,6 +5,8 @@
 #   make KDIR=<kernel build dir>   build ctnand_rr.ko (default: cross, ARCH=arm)
 #   make check                     build and run every userspace test (host gcc)
 #   make qemu-check                run the module in a QEMU guest (see README.md)
+#   make vendor-check              compare the bus traces with Allwinner's boot0
+#                                  code (test/vendor-equivalence/README.md)
 #   make sequences                 print every bus cycle the code can send
 #   make golden                    rewrite test/wire_trace.golden (review the diff!)
 #   make clean
@@ -38,7 +40,7 @@ PROGS		:= $(addprefix $(USER_DIR)/,$(CORE_TESTS) $(UBOOT_TESTS) $(TOOLS))
 
 USER_CC = $(HOSTCC) $(USER_CFLAGS) -I$(CURDIR) -I$(CURDIR)/test
 
-.PHONY: all modules clean check user qemu-check sequences golden
+.PHONY: all modules clean check user qemu-check vendor-check sequences golden
 
 all: modules
 
@@ -87,6 +89,11 @@ sequences: $(USER_DIR)/print_sequences
 # described in README.md ("QEMU test").
 qemu-check:
 	test/qemu/run-rr-test.sh
+
+# Needs the vendor sources: fetched once from their public repository, or
+# VENDOR_DIR=<sunxi-nand-v12 tree>.
+vendor-check:
+	$(MAKE) -C test/vendor-equivalence check
 
 clean:
 	rm -rf $(USER_DIR)

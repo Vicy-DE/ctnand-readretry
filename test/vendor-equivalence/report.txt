@@ -3,15 +3,16 @@ id   scenario                                          core                     
 A1   OTP read, good table                              PASS                     PASS                   
 A2   OTP read, copy 0 corrupted (7 intact)             PASS                     PASS                   
 A3   OTP read, reads 1-2 corrupted, read 3 good        PASS                     PASS                   
-A4   OTP read, all copies bad on every read; exit      UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
+A4   OTP read, all copies bad on every read; exit      DOCUMENTED-DIFF (D7)     DOCUMENTED-DIFF (D7)   
 A5   OTP read, only copy 3 intact; exit                DOCUMENTED-DIFF (D1)     DOCUMENTED-DIFF (D1)   
 A6   OTP read, 2 intact copies that differ             DOCUMENTED-DIFF (D1)     DOCUMENTED-DIFF (D1)   
 A7   OTP read, flat table (8 equal levels)             DOCUMENTED-DIFF (D1)     DOCUMENTED-DIFF (D1)   
-A8   OTP read, header 08 07, copies intact             UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
-A9   boot0 entry, no saved table in blocks 8-11        UNDOCUMENTED-DIFF (U1)   UNDOCUMENTED-DIFF (U1) 
-A10  boot0 entry, saved table in block 9               UNDOCUMENTED-DIFF (U1)   UNDOCUMENTED-DIFF (U1) 
-A11  all copies bad; page that needs level 2           UNDOCUMENTED-DIFF (U2)   UNDOCUMENTED-DIFF (U2) 
-A12  OTP read, entry 16h times out once                UNDOCUMENTED-DIFF (U3)   N/A                    
+A8   OTP read, header 08 07, copies intact             DOCUMENTED-DIFF (D7)     DOCUMENTED-DIFF (D7)   
+A9   boot0 entry, no saved table in blocks 8-11        DOCUMENTED-DIFF (D6)     DOCUMENTED-DIFF (D6)   
+A10  boot0 entry, saved table in block 9               DOCUMENTED-DIFF (D6)     DOCUMENTED-DIFF (D6)   
+A11  all copies bad; page that needs level 2           DOCUMENTED-DIFF (D7)     DOCUMENTED-DIFF (D7)   
+A12  OTP read, entry 16h times out once (transient)    DOCUMENTED-DIFF (D8)     N/A                    
+A13  OTP read, every 16h times out; exit               DOCUMENTED-DIFF (D8,D7)  N/A                    
 B1   set levels 1..7, then 0                           PASS                     PASS                   
 B2   set level 3 twice                                 DOCUMENTED-DIFF (D5)     DOCUMENTED-DIFF (D5)   
 B3   level 2 write fails at its 2nd 16h, then level 3  DOCUMENTED-DIFF (D3)     N/A                    
@@ -42,9 +43,9 @@ rules:
   D3 documented   SPEC §5.1 (last paragraphs), §5.2 -- FFh + wait before the level write that follows a failed level write (V starts with 36h, into the open frame)
   D4 documented   SPEC §5.1 ("V's boot0 differs: the level is sticky") -- levels stepped by the NAND core: every page starts at level 0, 1..7 on failures, back to 0 after the page; V keeps the last level per chip and the next failing page continues from it, modulo 8 (VS:184-225)
   D5 documented   SPEC §5.1 ("does not write a level again") -- a level the chip is known to hold is not written again
-  U1 undocumented not in SPEC.md (SPEC §5.1 cites VS:366-367 only) -- boot0 PHY_GetDefaultParam() first reads page 0 of blocks 8..11 (1 KiB) for a saved table with spare 00 4f 4f 42; if found it neither reads the OTP nor writes level 0 (VS:325-363)
-  U2 undocumented not in SPEC.md (SPEC §3.3/§5.1 imply V writes level 0 only after a valid table) -- V writes level 0 and keeps using the table even when no OTP read validated: NFC_GetDefaultParam() returns 0 after 5 failed reads (V:1279-1302) and NFC_SetDefaultParam() follows unconditionally (VS:366-367); the values are whatever the last scan left in hynix_read_retry_otp_value
-  U3 undocumented not in SPEC.md (SPEC §3.3 states the new behaviour and cites V for the attempts, not that V differs) -- a controller timeout during the OTP read: the new code stops the entry, sends the exit (FFh, 38h) and gives up (read-retry stays off); V ignores every _wait_cmd_finish() result of the OTP read (V:955-1075), sends the rest of the sequence and retries
+  D6 documented   SPEC §3.3 deviation 1 -- the OTP page is always read: boot0 PHY_GetDefaultParam() first reads page 0 of blocks 8..11 (1 KiB) for a saved table with spare 00 4f 4f 42; if found it neither reads the OTP nor writes level 0 (VS:325-363)
+  D7 documented   SPEC §3.3 deviation 2, §8 -- nothing is written without a valid table: V writes level 0 and keeps using the table even when no OTP read validated, NFC_GetDefaultParam() returns 0 after 5 failed reads (V:1279-1302) and NFC_SetDefaultParam() follows unconditionally (VS:366-367); the values are whatever the last scan left in hynix_read_retry_otp_value
+  D8 documented   SPEC §3.3 (bus error = failed attempt, deviation 3) -- a controller timeout during the OTP read ends that attempt: the new code stops at the failing operation, sends the exit (FFh, 38h) and uses the next of the 5 attempts; V ignores every _wait_cmd_finish() result of the OTP read (V:955-1075) and sends the rest of the sequence into the open frame before it retries
   R undocumented - -- unexplained residue (see the diff)
 
 == A1 | OTP read, good table
@@ -64,8 +65,8 @@ rules:
 
 == A4 | OTP read, all copies bad on every read; exit
   vendor: 189 cycles; chip-model protocol violations 0, program/erase 0
-  [core] UNDOCUMENTED-DIFF -- rules: U2
-    step 0 init: differs, explained by U2
+  [core] DOCUMENTED-DIFF -- rules: D7
+    step 0 init: differs, explained by D7
       vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
       new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
         @@ -124,34 +124,2 @@
@@ -103,7 +104,7 @@ rules:
         -A af
         -O 00
         -C 16
-    step 1 exit: differs, explained by U2
+    step 1 exit: differs, explained by D7
       vendor: LEVEL ?[58 5b 5e 61 64 67 6a 00]
       new:    
         @@ -1,32 +0,0 @@
@@ -139,8 +140,8 @@ rules:
         -A af
         -O 00
         -C 16
-  [uboot] UNDOCUMENTED-DIFF -- rules: U2
-    step 0 init: differs, explained by U2
+  [uboot] DOCUMENTED-DIFF -- rules: D7
+    step 0 init: differs, explained by D7
       vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
       new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
         @@ -124,34 +124,2 @@
@@ -178,7 +179,7 @@ rules:
         -A af
         -O 00
         -C 16
-    step 1 exit: differs, explained by U2
+    step 1 exit: differs, explained by D7
       vendor: LEVEL ?[58 5b 5e 61 64 67 6a 00]
       new:    
         @@ -1,32 +0,0 @@
@@ -1078,8 +1079,8 @@ rules:
 
 == A8 | OTP read, header 08 07, copies intact
   vendor: 157 cycles; chip-model protocol violations 0, program/erase 0
-  [core] UNDOCUMENTED-DIFF -- rules: U2
-    step 0 init: differs, explained by U2
+  [core] DOCUMENTED-DIFF -- rules: D7
+    step 0 init: differs, explained by D7
       vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL 0
       new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
         @@ -124,34 +124,2 @@
@@ -1117,8 +1118,8 @@ rules:
         -A af
         -O 6d
         -C 16
-  [uboot] UNDOCUMENTED-DIFF -- rules: U2
-    step 0 init: differs, explained by U2
+  [uboot] DOCUMENTED-DIFF -- rules: D7
+    step 0 init: differs, explained by D7
       vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL 0
       new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
         @@ -124,34 +124,2 @@
@@ -1159,8 +1160,8 @@ rules:
 
 == A9 | boot0 entry, no saved table in blocks 8-11
   vendor: 93 cycles; chip-model protocol violations 0, program/erase 0
-  [core] UNDOCUMENTED-DIFF -- rules: U1
-    step 0 init: differs, explained by U1
+  [core] DOCUMENTED-DIFF -- rules: D6
+    step 0 init: differs, explained by D6
       vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024 | PAGE_READ 0x00a00/1024 | PAGE_READ 0x00b00/1024 | OTP_READ | LEVEL 0
       new:    OTP_READ | LEVEL 0
         @@ -1,38 +1,2 @@
@@ -1202,8 +1203,8 @@ rules:
         -I 1024
          C ff
          W
-  [uboot] UNDOCUMENTED-DIFF -- rules: U1
-    step 0 init: differs, explained by U1
+  [uboot] DOCUMENTED-DIFF -- rules: D6
+    step 0 init: differs, explained by D6
       vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024 | PAGE_READ 0x00a00/1024 | PAGE_READ 0x00b00/1024 | OTP_READ | LEVEL 0
       new:    OTP_READ | LEVEL 0
         @@ -1,38 +1,2 @@
@@ -1248,8 +1249,8 @@ rules:
 
 == A10 | boot0 entry, saved table in block 9
   vendor: 18 cycles; chip-model protocol violations 0, program/erase 0
-  [core] UNDOCUMENTED-DIFF -- rules: U1
-    step 0 init: differs, explained by U1
+  [core] DOCUMENTED-DIFF -- rules: D6
+    step 0 init: differs, explained by D6
       vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024
       new:    OTP_READ | LEVEL 0
         @@ -1,18 +1,57 @@
@@ -1319,8 +1320,8 @@ rules:
         +A af
         +O 6d
         +C 16
-  [uboot] UNDOCUMENTED-DIFF -- rules: U1
-    step 0 init: differs, explained by U1
+  [uboot] DOCUMENTED-DIFF -- rules: D6
+    step 0 init: differs, explained by D6
       vendor: PAGE_READ 0x00800/1024 | PAGE_READ 0x00900/1024
       new:    OTP_READ | LEVEL 0
         @@ -1,18 +1,57 @@
@@ -1393,8 +1394,8 @@ rules:
 
 == A11 | all copies bad; page that needs level 2
   vendor: 453 cycles; chip-model protocol violations 0, program/erase 0
-  [core] UNDOCUMENTED-DIFF -- rules: U2
-    step 0 init: differs, explained by U2
+  [core] DOCUMENTED-DIFF -- rules: D7
+    step 0 init: differs, explained by D7
       vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
       new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
         @@ -124,34 +124,2 @@
@@ -1432,7 +1433,7 @@ rules:
         -A af
         -O 00
         -C 16
-    step 1 read 0x12345: differs, explained by U2
+    step 1 read 0x12345: differs, explained by D7
       vendor: PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192
       new:    PAGE_READ 0x12345/8192
         @@ -8,289 +8,2 @@
@@ -1725,8 +1726,8 @@ rules:
         -C 30
         -W
         -I 8192
-  [uboot] UNDOCUMENTED-DIFF -- rules: U2
-    step 0 init: differs, explained by U2
+  [uboot] DOCUMENTED-DIFF -- rules: D7
+    step 0 init: differs, explained by D7
       vendor: OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ | LEVEL ?[58 5b 5e 61 64 67 6a 00]
       new:    OTP_READ | OTP_READ | OTP_READ | OTP_READ | OTP_READ
         @@ -124,34 +124,2 @@
@@ -1764,7 +1765,7 @@ rules:
         -A af
         -O 00
         -C 16
-    step 1 read 0x12345: differs, explained by U2
+    step 1 read 0x12345: differs, explained by D7
       vendor: PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192 | LEVEL ?[00 00 00 00 00 00 00 00] | PAGE_READ 0x12345/8192
       new:    PAGE_READ 0x12345/8192
         @@ -8,289 +8,2 @@
@@ -2058,13 +2059,112 @@ rules:
         -W
         -I 8192
 
-== A12 | OTP read, entry 16h times out once
+== A12 | OTP read, entry 16h times out once (transient)
   vendor: 81 cycles; chip-model protocol violations 3, program/erase 0 (parameter frame not ended by 16h (byte 17, state 3, cycle 8))
-  [core] UNDOCUMENTED-DIFF -- rules: U3
-    step 0 init: differs, explained by U3
+  [core] DOCUMENTED-DIFF -- rules: D8
+    step 0 init: differs, explained by D8
       vendor: RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | OTP_READ | LEVEL 0
-      new:    RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W
-        @@ -6,76 +6,6 @@
+      new:    RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W | OTP_READ | LEVEL 0
+        @@ -6,17 +6,4 @@
+         A cc
+         O 4d
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+         C ff
+         W
+  [uboot] N/A
+    n/a: the U-Boot glue's bus operations cannot fail
+
+== A13 | OTP read, every 16h times out; exit
+  vendor: 155 cycles; chip-model protocol violations 19, program/erase 0 (parameter frame not ended by 16h (byte 17, state 3, cycle 8))
+  [core] DOCUMENTED-DIFF -- rules: D8, D7
+    step 0 init: differs, explained by D8, D7
+      vendor: RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | C 17 | C 04 | C 19 | PAGE_READ 0x00200/2 | I 1024 | RESET | C 38 | W | OPEN-FRAME cc=e8
+      new:    RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W | RESET | OPEN-FRAME ff=40 | A cc | O 4d | RESET | C 38 | W
+        @@ -6,17 +6,4 @@
+         A cc
+         O 4d
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+         C ff
+         W
+        @@ -30,17 +17,4 @@
+         A cc
+         O 4d
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+         C ff
+         W
+        @@ -54,17 +28,4 @@
+         A cc
+         O 4d
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+         C ff
+         W
+        @@ -78,17 +39,4 @@
+         A cc
+         O 4d
+        -C 17
+        -C 04
+        -C 19
+        -C 00
+        -A 00
+        -A 00
+        -A 00
+        -A 02
+        -A 00
+        -C 30
+        -W
+        -I 2
+        -I 1024
+         C ff
+         W
+        @@ -102,22 +50,6 @@
          A cc
          O 4d
         -C 17
@@ -2084,62 +2184,44 @@ rules:
          W
          C 38
          W
-        -C ff
-        -W
-        -C 36
-        -A ff
-        -O 40
-        -A cc
-        -O 4d
-        -C 16
-        -C 17
-        -C 04
-        -C 19
-        -C 00
-        -A 00
-        -A 00
-        -A 00
-        -A 02
-        -A 00
-        -C 30
-        -W
-        -I 2
-        -I 1024
-        -C ff
-        -W
-        -C 38
-        -W
         -C 36
         -A cc
-        -O 58
+        -O e8
+    step 1 exit: differs, explained by D8
+      vendor: LEVEL ?[e8 00 00 00 00 00 00 00]
+      new:    
+        @@ -1,32 +0,0 @@
+        -C 36
+        -A cc
+        -O e8
         -C 16
         -C 36
         -A bf
-        -O 5b
+        -O 00
         -C 16
         -C 36
         -A aa
-        -O 5e
+        -O 00
         -C 16
         -C 36
         -A ab
-        -O 61
+        -O 00
         -C 16
         -C 36
         -A cd
-        -O 64
+        -O 00
         -C 16
         -C 36
         -A ad
-        -O 67
+        -O 00
         -C 16
         -C 36
         -A ae
-        -O 6a
+        -O 00
         -C 16
         -C 36
         -A af
-        -O 6d
+        -O 00
         -C 16
   [uboot] N/A
     n/a: the U-Boot glue's bus operations cannot fail

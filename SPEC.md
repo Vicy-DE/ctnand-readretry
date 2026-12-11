@@ -111,9 +111,45 @@ the header is wrong (R:83-84); this specification does not.
 
 ### 3.3 Attempts
 
-Up to 5 OTP reads until the table validates (V:1279-1285). A bus error
-(timeout, controller error) ends the procedure at once, after the exit
-sequence; no further attempt. After a valid table, level 0 is written (§5.1).
+Up to 5 OTP reads until the table validates (V:1279-1285). After a valid
+table, level 0 is written (§5.1).
+
+A bus error (timeout, controller error) in an OTP read makes that attempt a
+failed one, like an invalid table: the attempt stops at the failing
+operation, the exit sequence of §3.2 is sent, and the next attempt follows.
+Every attempt starts with `CMD FF`, `WAIT` (step 1), so a parameter frame
+that the failed attempt left open is closed before step 2 opens the next one.
+If the fifth attempt fails as well, the procedure ends after its exit
+sequence. Worst case on a controller that fails every operation: 5 attempts
+of three timed-out operations each.
+
+Deliberate deviations from V in this procedure (each one is shown by
+`test/vendor-equivalence/`):
+
+1. **The OTP page is always read.** V's boot0 first looks for a saved copy
+   of the table: `PHY_GetDefaultParam()` reads page 0 of blocks 8, 9, 10 and
+   11 (first 1 KiB) and accepts the first one with spare bytes `00 4F 4F 42`
+   whose 64 value bytes and 64 inverse bytes sum to `FFh` each (VS:325-355).
+   If one is found, V uses it and neither reads the OTP page nor writes
+   level 0 (VS:357-362); only otherwise does it run the OTP read (VS:363-367).
+   This code never reads those blocks: the OTP page is the chip's own source,
+   it is validated more strictly (§4), and with mainline layouts blocks 8-11
+   hold other data. `BENCH-TEST.md` step 1b compares a surviving saved copy
+   with the OTP table where one exists.
+2. **Nothing is written without a valid table.** V writes in every case:
+   `NFC_GetDefaultParam()` returns 0 also after five failed reads
+   (V:1279-1302) and `NFC_SetDefaultParam()` follows unconditionally
+   (VS:366-367), with whatever the last scan left in its table buffer, e.g. a
+   level 0 with a wrong last register and all-zero retry levels. This code
+   writes no level and leaves read-retry off (§8). Safer: a wrong level 0
+   would shift the thresholds of every normal read.
+3. **A bus error ends the attempt.** V ignores the result of every
+   controller command in the OTP read (V:956-1075): after a timed-out `16h`
+   it still sends `17h`, `04h`, `19h` into the open frame and reads page
+   0x200 of the array instead of the OTP page; the header check then fails
+   and the next attempt runs. This code does not continue an attempt past an
+   error, but like V it uses the remaining attempts, so a single transient
+   timeout does not cost read-retry for the whole boot.
 
 ## 4. Table layout and validation
 
@@ -196,7 +232,9 @@ the patched `nand_do_read_ops()` returning to level 0 after a failed write
 
 Directly after a valid OTP read, level 0 is written (V: `NFC_GetDefaultParam()`
 then `NFC_SetDefaultParam()` with row 0, VS:366-367, V:1306-1327). This also
-overwrites `CCh = 4Dh` from step 2 of §3.1.
+overwrites `CCh = 4Dh` from step 2 of §3.1. V does this write after an OTP
+read that never validated as well, and skips it when it took the table from a
+saved copy; see the deviations in §3.3.
 
 ### 5.2 Restoring the defaults
 
@@ -261,10 +299,11 @@ debugfs `regs`. Not part of the U-Boot patch.
 - Identity or precondition check fails: nothing is sent to the chip.
 - Controller rejects an operation type in `exec_op(check_only)` (Linux): nothing
   is sent.
-- OTP table invalid after 5 attempts, or a bus error: read-retry is not enabled,
+- No valid OTP table after 5 attempts (invalid tables, bus errors, or both), or
+  a bus error while writing level 0: read-retry is not enabled,
   loudly logged (Linux: header, intact-copy mask, first bad byte per copy, hex
   dump of copy 0; debugfs `otp_raw` holds the raw 1026 bytes). No level is
-  written. Residue: step 2 of §3.1 wrote `FFh = 40h` and `CCh = 4Dh`. Whether
+  written after a failed OTP read (§3.3 deviation 2). Residue: step 2 of §3.1 wrote `FFh = 40h` and `CCh = 4Dh`. Whether
   `FFh`/`38h` returns these registers to their previous values is not
   documented; a power cycle does. The NAND keeps working without read-retry.
 
@@ -325,6 +364,7 @@ the fix the chip receives `00h` inside the parameter frame (shown by
 | registers | `CC BF AA AB CD AD AE AF` | same | same (1x-nm list) | same |
 | OTP entry | FF; 36 FF=40, CC=4D; 16; 17 04 19 | same, but **2 address cycles** each (`FF 00`, `CC 00`: legacy `cmdfunc`) | FF; 36 38=52; 16; 17 04 19 | V |
 | OTP page | 0x200, 2 + 1024 bytes | same | 0x21f/0x200, 784/528 bytes | V |
+| table source | saved copy in blocks 8-11 if present, else OTP (§3.3) | OTP | OTP | OTP, always |
 | validation | header 08 08; first copy with v+inv=FF | header; all 8 copies pass `(v\|inv)==FF`; copy 0 | majority of 8 copies | §4 |
 | OTP exit | FF; 38 | FF; 38 | FF; 36 38=00 16; dummy read page 0 | V |
 | level write | per register 36/a/d/16 | one frame, regs sent as 2 address cycles `r r`, then status | one frame | V |
@@ -364,5 +404,9 @@ chip generation and is not used.
   scenarios, including bus errors at every position of the OTP read. The
   output must equal `test/wire_trace.golden` and `test/qemu/wire_trace.golden`
   byte for byte, so a changed sequence cannot pass unnoticed.
+- `test/vendor-equivalence/` compiles V and VS unmodified against a mock
+  controller and runs them and this code through the same scenarios on the
+  same chip model. Every difference between the two bus traces must be
+  explained by a deviation this document states (§3.3, §4, §5.1, §5.2).
 - The models encode this document's reading of V and R. They cannot show what
   the real chip does; that is §11.

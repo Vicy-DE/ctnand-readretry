@@ -5,18 +5,21 @@
 # same scenarios on the same chip model; compare.py compares the bus traces.
 #
 #   make              same as make check
-#   make check        build, run, print PASS / DOCUMENTED-DIFF /
-#                     UNDOCUMENTED-DIFF per scenario; full report in
-#                     build/report.txt (STRICT=1: fail on UNDOCUMENTED-DIFF)
+#   make check        the single entry point: build, run, compare (table of
+#                     PASS / DOCUMENTED-DIFF / UNDOCUMENTED-DIFF per scenario,
+#                     full report in build/report.txt), then the comparator's
+#                     self-test. Fails on any UNDOCUMENTED-DIFF and on any
+#                     mutation the self-test misses (STRICT=0: report
+#                     undocumented differences without failing)
+#   make compare      only the comparison
+#   make selftest     only the self-test
 #   make report       check, then copy the report to report.txt (committed)
-#   make selftest     the comparator must catch mutated traces
 #   make clean        remove build/ (including the fetched vendor tree)
 #
 # Vendor sources (GPL-2.0, compiled from where they are, never copied here):
 #   default   the public repo VENDOR_REPO at VENDOR_COMMIT, fetched into
 #             build/vendor-src (needs git and network once)
-#   override  VENDOR_DIR=<path to a sunxi-nand-v12 tree>, e.g.
-#             make VENDOR_DIR=/home/layer/cubietruck-handoff/repo/drivers/sunxi-nand-v12
+#   override  make VENDOR_DIR=<path to a sunxi-nand-v12 tree>
 # Either way the files used must match vendor.sha256 (VENDOR_SHA_CHECK=0 to
 # skip, e.g. to try another vendor version).
 
@@ -25,7 +28,7 @@ VENDOR_COMMIT	?= 3d1606772adab6cfde3b5c74b97e57d87b580a7b
 VENDOR_SUBDIR	?= drivers/sunxi-nand-v12
 VENDOR_DIR	?=
 VENDOR_SHA_CHECK ?= 1
-STRICT		?= 0
+STRICT		?= 1
 
 CC		?= gcc
 PYTHON		?= python3
@@ -57,7 +60,7 @@ NEW_HDRS	:= $(RR)/hynix_rr.h $(RR)/test/hynix_model.h eq_common.h
 PROGS		:= $(BUILD)/vendor_trace $(BUILD)/new_trace_core $(BUILD)/new_trace_uboot
 TRACES		:= $(BUILD)/vendor.trace $(BUILD)/new-core.trace $(BUILD)/new-uboot.trace
 
-.PHONY: all check report selftest traces clean vendor-src
+.PHONY: all check compare report selftest traces clean vendor-src
 .DELETE_ON_ERROR:
 
 all: check
@@ -128,7 +131,9 @@ traces: $(PROGS)
 	$(BUILD)/new_trace_core > $(BUILD)/new-core.trace
 	$(BUILD)/new_trace_uboot > $(BUILD)/new-uboot.trace
 
-check: traces
+check: compare selftest
+
+compare: traces
 	$(PYTHON) -I compare.py --strict=$(STRICT) \
 		--vendor $(BUILD)/vendor.trace \
 		--new core=$(BUILD)/new-core.trace \
