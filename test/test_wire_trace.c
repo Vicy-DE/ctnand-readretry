@@ -50,6 +50,7 @@ struct rig {
 	u8 raw[HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES];
 	unsigned int exec_calls;
 	int fail_exec_at;		/* exec call that fails, -1 = none */
+	int fail_cmd;			/* bare command that always fails, -1 = none */
 	int corrupt_otp_reads;		/* OTP transfers to corrupt */
 };
 
@@ -60,6 +61,8 @@ static int rig_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 	int ret;
 
 	if ((int)r->exec_calls++ == r->fail_exec_at)
+		return -ETIMEDOUT;
+	if (op->type == HYNIX_RR_OP_CMD && op->cmd == r->fail_cmd)
 		return -ETIMEDOUT;
 	ret = hm_exec_op(&r->chip, op, buf);
 	if (!ret && op->type == HYNIX_RR_OP_DIN && r->corrupt_otp_reads > 0) {
@@ -81,6 +84,7 @@ static void rig_init(struct rig *r)
 	r->io.exec = rig_exec;
 	r->io.ctx = r;
 	r->fail_exec_at = -1;
+	r->fail_cmd = -1;
 }
 
 static int rig_probe(struct rig *r)
@@ -116,7 +120,14 @@ static void core_scenarios(void)
 		r.chip.otp[HYNIX_RR_HDR_BYTES + k * HYNIX_RR_COPY_BYTES + 70] ^= 1;
 	end_scenario(&r.chip, 0, rig_probe(&r));
 
-	/* the OTP read, then the first and a middle operation of level 0 */
+	/*
+	 * A bus error in the OTP read is a failed attempt (SPEC 3.3): the
+	 * attempt stops there, the exit sequence follows, and the next
+	 * attempt reads the table. These scenarios changed when that rule
+	 * replaced "a bus error ends the procedure": before, each trace ended
+	 * after the exit sequence with the error returned. The bus error in
+	 * the level-0 write (operations 13 and 19) still ends the procedure.
+	 */
 	for (k = 0; k < otp_ops + 7; k += k < otp_ops ? 1 : 6) {
 		printf("== core: probe, bus error at operation %u (SPEC 3.2, 3.3)\n",
 		       k + 1);
@@ -124,6 +135,11 @@ static void core_scenarios(void)
 		r.fail_exec_at = k;
 		end_scenario(&r.chip, 0, rig_probe(&r));
 	}
+
+	printf("== core: probe, the entry's 16h times out on every attempt (SPEC 3.3, 8)\n");
+	rig_init(&r);
+	r.fail_cmd = HYNIX_RR_CMD_APPLY;
+	end_scenario(&r.chip, 0, rig_probe(&r));
 
 	rig_init(&r);
 	rig_probe(&r);

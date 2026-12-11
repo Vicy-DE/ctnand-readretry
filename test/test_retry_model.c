@@ -41,6 +41,7 @@ struct rig {
 
 	/* fault injection */
 	int fail_exec_at;	/* exec call index that fails, -1 none */
+	int fail_op_at;		/* this operation of every OTP read fails, -1 none */
 	int fail_exec_err;
 	int fail_read_at;	/* driver read index that returns -EIO */
 	unsigned int exec_calls;
@@ -53,6 +54,23 @@ struct rig {
 	bool restore_queued;
 };
 
+/*
+ * Position of @op in the OTP read (entry operations, then exit operations),
+ * or -1. The core passes pointers into its two tables; the reset of a
+ * restore is a different object.
+ */
+static int rig_otp_op_index(const struct rig *r, const struct hynix_rr_op *op)
+{
+	(void)r;
+	if (op >= hynix_rr_otp_entry_ops &&
+	    op < hynix_rr_otp_entry_ops + hynix_rr_otp_entry_nops)
+		return (int)(op - hynix_rr_otp_entry_ops);
+	if (op >= hynix_rr_otp_exit_ops &&
+	    op < hynix_rr_otp_exit_ops + hynix_rr_otp_exit_nops)
+		return (int)(hynix_rr_otp_entry_nops + (op - hynix_rr_otp_exit_ops));
+	return -1;
+}
+
 static int rig_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 {
 	struct rig *r = ctx;
@@ -60,6 +78,8 @@ static int rig_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 	int ret;
 
 	if ((int)idx == r->fail_exec_at)
+		return r->fail_exec_err;
+	if (r->fail_op_at >= 0 && rig_otp_op_index(r, op) == r->fail_op_at)
 		return r->fail_exec_err;
 	ret = hm_exec_op(&r->chip, op, buf);
 	if (!ret && op->type == HYNIX_RR_OP_DIN && r->corrupt_otp_reads > 0) {
@@ -83,6 +103,7 @@ static void rig_init(struct rig *r, u8 seed)
 	r->io.exec = rig_exec;
 	r->io.ctx = r;
 	r->fail_exec_at = -1;
+	r->fail_op_at = -1;
 	r->fail_read_at = -1;
 	r->read_retries = HYNIX_RR_LEVELS;
 	hynix_rr_state_init(&r->st);
@@ -366,6 +387,8 @@ static void test_sequences(void)
 static void test_probe_failures(void)
 {
 	struct rig r;
+	const unsigned int otp_ops = hynix_rr_otp_entry_nops +
+				     hynix_rr_otp_exit_nops;
 	struct hynix_rr_probe res;
 	unsigned int k, cyc;
 	int ret;
@@ -404,23 +427,72 @@ static void test_probe_failures(void)
 	      ret, res.attempts);
 	CHECK(hm_level(&r.chip, &r.table) == 0, "level 0 written");
 
-	/* a bus error at every possible position of the first OTP read */
-	for (k = 0; k < hynix_rr_otp_entry_nops + hynix_rr_otp_exit_nops; k++) {
+	/*
+	 * A transient bus error at every possible position of the first OTP
+	 * read: that attempt stops and sends the exit sequence, the second
+	 * attempt reads the table (SPEC §3.3).
+	 */
+	for (k = 0; k < otp_ops; k++) {
+		/* operations of attempt 1: up to the failing one, then the exit */
+		unsigned int first = k < hynix_rr_otp_entry_nops ?
+				     k + 1 + hynix_rr_otp_exit_nops : otp_ops;
+
 		rig_init(&r, 0x43);
 		r.fail_exec_at = k;
 		r.fail_exec_err = -ETIMEDOUT;
 		ret = probe(&r, &res);
-		CHECK(ret == -ETIMEDOUT, "error at op %u returned (%d)", k, ret);
-		CHECK(res.attempts == 1, "no retry after a bus error (op %u)", k);
-		CHECK(r.exec_calls == (k < hynix_rr_otp_entry_nops ?
-				       k + 1 + hynix_rr_otp_exit_nops :
-				       hynix_rr_otp_entry_nops + hynix_rr_otp_exit_nops),
-		      "op %u: exit sequence still sent (%u calls)", k, r.exec_calls);
-		CHECK(r.chip.log[r.chip.ncycles - 2].byte == 0x38 ||
-		      k == hynix_rr_otp_entry_nops + 1,
-		      "op %u: 38h sent", k);
-		CHECK(r.chip.commits <= 1, "op %u: no level written", k);
+		CHECK(ret == 0, "transient error at op %u: table accepted (%d)",
+		      k, ret);
+		CHECK(res.attempts == 2 && res.bus_errors == 1 &&
+		      res.bus_error == -ETIMEDOUT,
+		      "op %u: one failed attempt, then success (%u, %u)", k,
+		      res.attempts, res.bus_errors);
+		CHECK(r.exec_calls == first + otp_ops + HYNIX_RR_SET_LEVEL_OPS,
+		      "op %u: exit sent, full second read, level 0 (%u calls)",
+		      k, r.exec_calls);
+		CHECK(!memcmp(&r.t, &r.table, sizeof(r.t)) &&
+		      hm_level(&r.chip, &r.table) == 0,
+		      "op %u: the chip's table, level 0 written", k);
+		/* a failing exit operation is the one that is missing */
+		CHECK(r.chip.otp_exits == (k < hynix_rr_otp_entry_nops ? 2 : 1),
+		      "op %u: FFh, 38h after each attempt (%u)", k,
+		      r.chip.otp_exits);
+		/* the model objects to 38h without the FFh that failed */
+		CHECK(r.chip.violations == (k == hynix_rr_otp_entry_nops ? 1 : 0),
+		      "op %u: clean bus after the failed attempt (%s)", k,
+		      r.chip.last_violation);
 	}
+
+	/* a bus error on every attempt: 5 attempts, then give up cleanly */
+	for (k = 0; k < otp_ops; k++) {
+		rig_init(&r, 0x45);
+		r.fail_op_at = k;
+		r.fail_exec_err = -ETIMEDOUT;
+		ret = probe(&r, &res);
+		CHECK(ret == -ETIMEDOUT, "permanent error at op %u returned (%d)",
+		      k, ret);
+		CHECK(res.attempts == HYNIX_RR_OTP_ATTEMPTS &&
+		      res.bus_errors == HYNIX_RR_OTP_ATTEMPTS,
+		      "op %u: 5 attempts, 5 bus errors (%u, %u)", k,
+		      res.attempts, res.bus_errors);
+		CHECK(r.chip.commits <= HYNIX_RR_OTP_ATTEMPTS,
+		      "op %u: no level written (%u commits)", k, r.chip.commits);
+		cyc = r.chip.ncycles;
+		CHECK(k == otp_ops - 1 ||
+		      (r.chip.log[cyc - 2].type == HYNIX_RR_CY_CMD &&
+		       r.chip.log[cyc - 2].byte == 0x38),
+		      "op %u: the last command is 38h", k);
+	}
+
+	/* invalid tables, then a bus error on the last attempt: its error */
+	rig_init(&r, 0x46);
+	r.corrupt_otp_reads = 4;
+	r.fail_exec_at = 4 * otp_ops + 8;	/* attempt 5, READ PAGE */
+	r.fail_exec_err = -EIO;
+	ret = probe(&r, &res);
+	CHECK(ret == -EIO && res.attempts == 5 && res.bus_errors == 1 &&
+	      res.info.verdict == HYNIX_RR_TOO_FEW_COPIES,
+	      "4 invalid reads + 1 bus error: the bus error is returned (%d)", ret);
 
 	/* bus error while writing level 0 after a good read */
 	rig_init(&r, 0x44);

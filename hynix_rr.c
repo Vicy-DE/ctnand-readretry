@@ -459,34 +459,44 @@ int hynix_rr_read_regs(const struct hynix_rr_io *io, u8 *regs)
  * SPEC §3-§5: up to HYNIX_RR_OTP_ATTEMPTS OTP reads (vendor :1279-1285)
  * until the table validates, then write level 0 (vendor
  * NFC_SetDefaultParam() :1306-1327, called after NFC_GetDefaultParam() by
- * nand_simple_for_boot0.c:366-367). A bus error ends the procedure at once.
- * Returns 0, the bus error, or -EBADMSG if no attempt validated; in the
- * last case nothing is written after the final exit sequence.
+ * nand_simple_for_boot0.c:366-367).
+ *
+ * A bus error during an OTP read is a failed attempt like an invalid table
+ * (SPEC §3.3): hynix_rr_read_otp() has stopped at the failing operation and
+ * sent the exit sequence, and the next attempt starts with FFh, so no
+ * parameter frame stays open in between. A bus error in the level-0 write
+ * ends the procedure.
+ *
+ * Returns 0; or, if no attempt validated, the bus error of the last attempt
+ * or -EBADMSG if that attempt read a table that is invalid. In both failure
+ * cases nothing is written after the final exit sequence (SPEC §3.3
+ * deviation 2, §8).
  */
 int hynix_rr_init_chip(const struct hynix_rr_io *io, u8 *hdr, u8 *otp,
 		       struct hynix_rr_table *t, struct hynix_rr_probe *res)
 {
-	enum hynix_rr_verdict v = HYNIX_RR_TOO_FEW_COPIES;
-	int ret;
+	int ret = -EBADMSG;
 
 	memset(res, 0, sizeof(*res));
-	while (res->attempts < HYNIX_RR_OTP_ATTEMPTS) {
+	while (ret && res->attempts < HYNIX_RR_OTP_ATTEMPTS) {
 		res->attempts++;
 		ret = hynix_rr_read_otp(io, hdr, otp);
 		if (ret) {
 			res->bus_error = ret;
-			return ret;
+			res->bus_errors++;
+			continue;
 		}
-		v = hynix_rr_parse(hdr, otp, t, &res->info);
-		if (v == HYNIX_RR_TABLE_OK)
-			break;
+		if (hynix_rr_parse(hdr, otp, t, &res->info) != HYNIX_RR_TABLE_OK)
+			ret = -EBADMSG;
 	}
-	if (v != HYNIX_RR_TABLE_OK)
-		return -EBADMSG;
+	if (ret)
+		return ret;
 
 	ret = hynix_rr_write_level(io, t, 0);
-	if (ret)
+	if (ret) {
 		res->bus_error = ret;
+		res->bus_errors++;
+	}
 	return ret;
 }
 

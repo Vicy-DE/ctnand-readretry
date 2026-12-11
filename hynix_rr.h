@@ -185,8 +185,9 @@ struct hynix_rr_io {
 /* Result of hynix_rr_init_chip() */
 struct hynix_rr_probe {
 	unsigned int attempts;		/* OTP reads issued */
-	int bus_error;			/* first executor error, 0 if none */
-	struct hynix_rr_parse_info info;	/* of the last attempt */
+	unsigned int bus_errors;	/* attempts (or level-0 write) with a bus error */
+	int bus_error;			/* the last executor error, 0 if none */
+	struct hynix_rr_parse_info info;	/* of the last attempt that read a table */
 };
 
 int hynix_rr_exec(const struct hynix_rr_io *io, const struct hynix_rr_op *op,

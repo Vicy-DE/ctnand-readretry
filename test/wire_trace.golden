@@ -301,7 +301,64 @@ C ff
 W
 C 38
 W
--- 4 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 61 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 2 (SPEC 3.2, 3.3)
 C ff
@@ -310,7 +367,64 @@ C ff
 W
 C 38
 W
--- 6 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 63 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 3 (SPEC 3.2, 3.3)
 C ff
@@ -322,7 +436,64 @@ C ff
 W
 C 38
 W
--- 9 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 66 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 4 (SPEC 3.2, 3.3)
 C ff
@@ -335,7 +506,64 @@ C ff
 W
 C 38
 W
--- 10 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 67 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 5 (SPEC 3.2, 3.3)
 C ff
@@ -349,7 +577,64 @@ C ff
 W
 C 38
 W
--- 11 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 68 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 6 (SPEC 3.2, 3.3)
 C ff
@@ -364,7 +649,64 @@ C ff
 W
 C 38
 W
--- 12 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 69 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 7 (SPEC 3.2, 3.3)
 C ff
@@ -380,7 +722,64 @@ C ff
 W
 C 38
 W
--- 13 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 70 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 8 (SPEC 3.2, 3.3)
 C ff
@@ -397,7 +796,64 @@ C ff
 W
 C 38
 W
--- 14 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 71 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 9 (SPEC 3.2, 3.3)
 C ff
@@ -415,7 +871,64 @@ C ff
 W
 C 38
 W
--- 15 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 72 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 10 (SPEC 3.2, 3.3)
 C ff
@@ -442,7 +955,64 @@ C ff
 W
 C 38
 W
--- 24 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 81 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 11 (SPEC 3.2, 3.3)
 C ff
@@ -468,7 +1038,64 @@ I 2
 I 1024
 C 38
 W
--- 23 cycles, return -110, violations 1, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 80 cycles, return 0, violations 1, program/erase 0
 
 == core: probe, bus error at operation 12 (SPEC 3.2, 3.3)
 C ff
@@ -494,7 +1121,64 @@ I 2
 I 1024
 C ff
 W
--- 23 cycles, return -110, violations 0, program/erase 0
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 58
+C 16
+C 36
+A bf
+O 5b
+C 16
+C 36
+A aa
+O 5e
+C 16
+C 36
+A ab
+O 61
+C 16
+C 36
+A cd
+O 64
+C 16
+C 36
+A ad
+O 67
+C 16
+C 36
+A ae
+O 6a
+C 16
+C 36
+A af
+O 6d
+C 16
+-- 80 cycles, return 0, violations 0, program/erase 0
 
 == core: probe, bus error at operation 13 (SPEC 3.2, 3.3)
 C ff
@@ -563,6 +1247,64 @@ A aa
 O 5e
 C 16
 -- 37 cycles, return -110, violations 0, program/erase 0
+
+== core: probe, the entry's 16h times out on every attempt (SPEC 3.3, 8)
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C ff
+W
+C 38
+W
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C ff
+W
+C 38
+W
+-- 55 cycles, return -110, violations 0, program/erase 0
 
 == core: write level 0 (SPEC 5)
 C 36

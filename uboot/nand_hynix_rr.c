@@ -176,6 +176,9 @@ int nand_hynix_h27ucg8t2atr_rr_init(struct nand_chip *chip)
 	chip->read_retries = HYNIX_RR_LEVELS;
 	printf(HRR_TAG " enabled (OTP copy %u, intact %02x)\n",
 	       res.info.used_copy, res.info.intact_mask);
+	if (res.attempts > 1)
+		printf(HRR_TAG ": the OTP read took %u attempts (%u bus errors)\n",
+		       res.attempts, res.bus_errors);
 	return 0;
 }
 

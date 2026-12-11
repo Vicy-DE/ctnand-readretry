@@ -479,9 +479,9 @@ static void ctrr_log_refusal(void)
 	       ctrr.mtd_name, ctrr.reason);
 	if (!ctrr.probe.attempts)
 		return;
-	pr_err("OTP: %u attempt(s), header %02x %02x, intact copies %02x, first bad byte per copy %*ph\n",
-	       ctrr.probe.attempts, pi->hdr[0], pi->hdr[1], pi->intact_mask,
-	       HYNIX_RR_COPIES, pi->first_bad);
+	pr_err("OTP: %u attempt(s), %u with a bus error; last table read: header %02x %02x, intact copies %02x, first bad byte per copy %*ph\n",
+	       ctrr.probe.attempts, ctrr.probe.bus_errors, pi->hdr[0],
+	       pi->hdr[1], pi->intact_mask, HYNIX_RR_COPIES, pi->first_bad);
 	print_hex_dump(KERN_ERR, KBUILD_MODNAME ": copy 0: ", DUMP_PREFIX_OFFSET,
 		       16, 1, ctrr.raw + HYNIX_RR_HDR_BYTES, HYNIX_RR_COPY_BYTES,
 		       false);
@@ -514,7 +514,8 @@ static int ctrr_probe_chip(struct nand_chip *chip)
 				hynix_rr_verdict_str(ctrr.probe.info.verdict));
 		return ret;
 	} else if (ret) {
-		ctrr_set_reason("bus error %d during OTP read or level-0 write", ret);
+		ctrr_set_reason("bus error %d during OTP read or level-0 write (%u of %u attempts with a bus error)",
+				ret, ctrr.probe.bus_errors, ctrr.probe.attempts);
 		return ret;
 	}
 
@@ -593,6 +594,9 @@ static void ctrr_bind(struct mtd_info *mtd)
 		ctrr.mtd_name, master->name, chip->parameters.model,
 		ctrr.probe.attempts, ctrr.probe.info.intact_mask,
 		ctrr.probe.info.used_copy);
+	if (ctrr.probe.bus_errors)
+		pr_warn("%u earlier OTP read attempt(s) ended with a bus error (last %d)\n",
+			ctrr.probe.bus_errors, ctrr.probe.bus_error);
 	ctrr_log_table();
 	if (ctrr.have_regs)
 		pr_info("registers before %*ph, after %*ph\n", HYNIX_RR_REGS,
@@ -698,8 +702,9 @@ static int state_show(struct seq_file *s, void *unused)
 			   ctrr.chip->id.data, ctrr.chip->parameters.model);
 	seq_printf(s, "probe_only  %d\nreadback    %d\n", probe_only, readback);
 	if (ctrr.probe.attempts) {
-		seq_printf(s, "otp         attempts %u, bus error %d, verdict \"%s\"\n",
-			   ctrr.probe.attempts, ctrr.probe.bus_error,
+		seq_printf(s, "otp         attempts %u, bus errors %u (last %d), verdict \"%s\"\n",
+			   ctrr.probe.attempts, ctrr.probe.bus_errors,
+			   ctrr.probe.bus_error,
 			   hynix_rr_verdict_str(pi->verdict));
 		seq_printf(s, "otp header  %02x %02x\n", pi->hdr[0], pi->hdr[1]);
 		seq_printf(s, "copies      intact %02x (%u), used %u, first bad byte %*ph\n",
