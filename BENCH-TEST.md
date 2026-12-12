@@ -1,8 +1,8 @@
 # BENCH-TEST — ctnand_rr on a Cubietruck
 
-**This procedure has not been run yet.** The module has only been tested
-against models (README "Status"); the first run of step 1 is the first time
-these commands reach a real chip.
+**Run on one board on 2026-12-12: steps 1, 2, 3 and 5** (results in
+section 7). Steps 1b, 4 and 6 have not been run. On any further board, start
+at step 1 again.
 
 Short, safe order: read the table (`probe_only=1`, nothing installed), read
 known-good pages at each level, and only then enable. Stop at the first
@@ -168,3 +168,44 @@ before the kernel, if retries happened, `nand: H27UCG8T2ATR read-retry was
 needed for N page reads (0 write errors)`. Do this only after steps 1-5 have
 passed with the Linux module: U-Boot has no `probe_only` mode and runs the
 sequence on every boot.
+
+## 7. Results: board #1, 2026-12-12
+
+Chip `ad de 94 da 74 c4`, Debian kernel 6.12.121 armmp from a FEL RAM system,
+mainline `sunxi_nand` with DMA, ECC BCH 40 bits per 1024 bytes. The regions
+were freshly written (the same day): closed word lines, and the half-written
+word lines described below. Raw data, tools and logs:
+`scratch/mlc-integrity-2026-12-12/` on the bench PC.
+
+| Step | Result |
+|---|---|
+| 1 | `OTP table valid (attempt 1, intact copies ff, using copy 0)`, no bus error, on four loads. `registers before 2f 3e 54 9e 34 3e 4a 94` = level 0 of the table (after a FEL U-Boot with P6). Table: L1 `39 43 58 95 3e 43 4e 8c`, L2 `37 48 52 94 3c 47 52 8a`, L3 `35 3d 4e 92 3a 3e 46 88`, L4 `31 3b 4c 8e 36 3c 44 85`, L5 `2a 39 4a 8c 2f 3b 42 84`, L6 `20 37 48 89 25 3a 40 7f`, L7 `16 21 36 7d 1b 21 2c 73` |
+| 2, 3 | The writes act: the corrected-bit counts of the same pages change with every level and are back at the baseline after `force_level 0`. On complete word lines level 0 is the best level (0-10 bits per page); levels 1 and 2 are worse than level 0 (at level 2 some complete upper pages are uncorrectable), levels 3-6 read every complete page (up to 124 bits per page at level 6), level 7 fails on most of them. No level returned wrong data without an ECC failure. `regs` shows the level of the last read, i.e. the previous value, directly after a write to `force_level` |
+| 5 | Enabled (`probe_only=0`): pages that are uncorrectable at level 0 were recovered in every case, 15 of 15 sequences at the fourth retry (`recovered_at 0 0 0 15 0 0 0`), `exhausted`, `set_errors`, `set_skipped`, `io_aborts`, `out_of_order` all 0. Enabled below mlcguard (`unit_pages=2`), UBI and UBIFS for three sessions (DMA and PIO; 8000 files, 411-502 MiB read back five times, 142 MiB written): 0 wrong files; 3 sequences in one session, all recovered at the third retry, 0 in the two others |
+
+What the uncorrectable pages were: not aged data. On this chip the pages
+are the two halves of a word line, and the first page of an upper couple
+(pages 4k, 4k+1, k ≥ 1) cannot be read at level 0 until the second one is
+programmed (mlcguard's README, "Pairing on the H27UCG8T2ATR-BC"). Read at
+every level, five such pages of a UBI and their lower partners (corrected
+bits per page / worst 1024-byte step, `F` = uncorrectable):
+
+| Level | half-written upper page | its lower partner |
+|---|---|---|
+| 0 | F | 78-152 / 15-26 |
+| 1 | F | F |
+| 2 | F | 35-75 / 8-16 |
+| 3 | F (some steps) | 12-19 / 3-5 |
+| 4 | 139-252 / 24-39 | 1-11 / 1-5 |
+| 5 | 74-118 / 14-26 | 1-7 / 1-2 |
+| 6 | 44-71 / 8-18 | 0-5 / 0-2 |
+| 7 | 0-2 / 0-2 | 0-1 / 0-1 |
+
+So the retry order of the table finds such a page at the first level that
+works at all, level 4, with 23-39 bitflips in the worst step out of 40
+correctable: read-retry alone is too thin a margin for half-written word
+lines. The layer above must not leave them (mlcguard `unit_pages=2`);
+read-retry then covers the newest upper couple of an open block, which is
+weak at level 0 until more pages follow (up to 40 bitflips per step, one
+uncorrectable read in a 500 MiB read-back without read-retry).
+

@@ -21,9 +21,14 @@ by line. `BENCH-TEST.md` is the procedure for the first run on hardware.
 
 ## Status
 
-**Not yet run on hardware.** SK Hynix does not publish these commands; they
-were derived from Allwinner's boot0 source and a 2014 kernel RFC (SPEC,
-"Sources"). What has been done:
+**Run on one board (2026-12-12, BENCH-TEST.md section 7):** the OTP table
+reads and validates, the level writes act, and the enabled module recovered
+every page that was uncorrectable at level 0. Those pages were half-written
+word lines, not aged data: recovery of aged data, the restore paths (step 4)
+and U-Boot's P6 retry loop on real failures are still unmeasured. SK Hynix
+does not publish these commands; they were derived from Allwinner's boot0
+source and a 2014 kernel RFC (SPEC, "Sources"). What has been done off the
+bench:
 
 | Check | Result |
 |---|---|
