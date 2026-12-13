@@ -1337,4 +1337,4 @@ module_exit(ctrr_exit);
 MODULE_LICENSE("GPL");
 MODULE_AUTHOR("Vicy-DE <maier_victor@web.de>");
 MODULE_DESCRIPTION("Read-retry for SK Hynix H27UCG8T2ATR-BC NAND on sunxi_nand");
-MODULE_VERSION("0.1");
+MODULE_VERSION("0.2");

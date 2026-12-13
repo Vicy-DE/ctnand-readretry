@@ -1,8 +1,8 @@
 # BENCH-TEST — ctnand_rr on a Cubietruck
 
 **Run on one board on 2026-12-12: steps 1, 2, 3 and 5** (results in
-section 7). Steps 1b, 4 and 6 have not been run. On any further board, start
-at step 1 again.
+section 7). Steps 1b, 4, 6 and 8 have not been run; step 8 needs
+ctnand_rr 0.2. On any further board, start at step 1 again.
 
 Short, safe order: read the table (`probe_only=1`, nothing installed), read
 known-good pages at each level, and only then enable. Stop at the first
@@ -140,10 +140,11 @@ insmod ctnand_rr.ko probe_only=1 mtd=N; echo 7 > $D/force_level; reboot
 ```
 
 Expected: unload restores; the reboot notifier restores and the board comes
-back through the NAND SPL/U-Boot (if it boots from NAND). Optional, with the
-power switch at hand: same with `echo b > /proc/sysrq-trigger` instead of
-`reboot` (no notifier) shows whether the registers survive a warm reset
-(SPEC §11).
+back through the NAND SPL/U-Boot (if it boots from NAND). Since 0.2,
+`echo b > /proc/sysrq-trigger` no longer leaves the level behind (the
+restart handler restores it, step 8); whether the registers survive a warm
+reset is shown with the rig's reset pin instead (answered on board #1: they
+do, SPEC §5.3).
 
 ## 5. Enable
 
@@ -209,3 +210,144 @@ read-retry then covers the newest upper couple of an open block, which is
 weak at level 0 until more pages follow (up to 40 bitflips per step, one
 uncorrectable read in a 500 MiB read-back without read-retry).
 
+## 8. Restart and panic: the emergency restore (0.2; SPEC §5.3, §5.4)
+
+What is tested: a restart (sysrq-b) or a panic while the chip is at a retry
+level writes level 0 by polling the controller's registers, so that the
+boot ROM boots afterwards; and ECC reads of the boot0 area no longer run
+read-retry. Only reads run on the NAND; the chip's registers are volatile.
+
+### Preconditions
+
+- ctnand_rr 0.2 (`modinfo -F version ctnand_rr`), the board booting from its
+  NAND (SPL and U-Boot with P6 there), serial console logged on the PC, the
+  ESP32 rig with reset and the FEL button (rig pin 23, as the freeze tools
+  use it), the power switch at hand.
+- `dmesg | grep 'emergency restore'` shows
+  `emergency restore ready: NFC CTL 00000301, CE0, R/B 0` (Cubietruck
+  overlay: `nand@0`, `allwinner,rb = <0>`). If it says `unavailable`: STOP,
+  nothing below applies; keep the line.
+- Nothing writes to the NAND during a cycle (stop writers; `sync` before
+  every event). sysrq-b and panic are unclean shutdowns; UBIFS and
+  mlcguard are made for that, as for a power cut.
+- Reading the registers after a reset without anything else touching them:
+  hold the FEL button through the reset, so that the boot ROM stays in FEL
+  without a NAND read, then on the PC
+  `python3 tools/fel-nandstate.py --rr` (scratch/freeze-2026-12-12; its
+  read side is validated, never use `--unsafe-set`). It sends `FFh` first
+  (does not change the registers) and names the row of board #1's table;
+  on another board compare with that board's `$D/table`. Note: `37h` shows
+  the values in use since the chip's last read (section 7), which is why
+  the emergency restore reads one page after writing level 0. A plain
+  reset that shows the SPL banner is the decisive check.
+- `D=/sys/kernel/debug/ctnand_rr`. `/proc/sysrq-trigger` works for root
+  whatever `kernel.sysrq` says.
+
+### 8a. The polled path on the real controller, without a reset
+
+```sh
+modprobe -r ctnand_rr; modprobe ctnand_rr probe_only=1 readback=1
+grep -E '^(mode|emergency)' $D/state   # probe_only; ready (NFC CTL 00000301, R/B 0), tracked level 0
+echo 1 > $D/emergency_restore; dmesg | tail -n 1   # "debugfs: chip at level 0, nothing to restore"
+for L in 1 2 3 4 5 6 7; do
+	echo $L > $D/force_level
+	echo 1 > $D/emergency_restore || echo "FAILED at level $L"
+	dmesg | tail -n 1      # "debugfs: chip was at level L; level 0 written in N us; read back 2f 3e 54 9e 34 3e 4a 94 (level 0)"
+	cat $D/regs            # "(level 0)", read through the driver
+done
+grep '^last' $D/state
+```
+
+Expected: every write returns without error; N in the low hundreds of µs;
+no `controller was busy`/`chip was busy` (the chip is claimed); the
+read-back is level 0 of the table, and `regs` agrees. This is the first
+time the controller is driven through its registers by this code (SPEC
+§9.3).
+
+STOP if: a write fails (`EIO`, `ETIMEDOUT`, `EBUSY`), `FAILED` in dmesg, or
+a read-back that is not level 0. Then `echo 0 > $D/force_level` (the
+driver's path), keep `dmesg` and `state`, power-cycle, report.
+
+### 8b. sysrq-b and panic at a known level
+
+```sh
+modprobe -r ctnand_rr; modprobe ctnand_rr probe_only=1
+echo 6 > $D/force_level
+nanddump -q -l 8192 -f /dev/null /dev/mtd1   # one read at level 6: the chip uses it now
+sync
+# PC: press and hold FEL (rig pin 23); then on the board:
+echo b > /proc/sysrq-trigger
+```
+
+The read matters: without it, `37h` would show the previous level even if
+nothing restored level 0 (section 7), and the check below could not fail.
+
+Expected on the console, before the reset:
+`ctnand_rr: restart: chip was at level 6; level 0 written in N us; read back
+2f 3e 54 9e 34 3e 4a 94 (level 0)`. The board comes up in FEL
+(`lsusb` 1f3a:efe8); `fel-nandstate.py --rr` shows level 0. Release FEL,
+plain rig reset: SPL banner, the system boots.
+
+Then the same with a panic: `echo 4 > $D/force_level`, the read, `sync`,
+hold FEL, `echo c > /proc/sysrq-trigger`. The product boots with `panic=10`: expect
+`ctnand_rr: panic: chip was at level 4; level 0 written ...` right after
+the panic, 10 s later `ctnand_rr: restart: chip at level 0, nothing to
+restore` and the reset; FEL: level 0; plain reset: boots.
+
+Then `panic=0` (no restart after a panic): `echo 0 >
+/proc/sys/kernel/panic`, `echo 3 > $D/force_level`, the read, `sync`,
+`echo c > /proc/sysrq-trigger`: the panic line as above, then the board stays halted
+(or the hardware watchdog resets it if systemd armed it); reset it with
+the rig while holding FEL: level 0; plain reset: boots.
+
+Contrast (optional; shows that the check would see a failure): what the
+module cannot cover. `echo 6 > $D/force_level`, read one page at that level
+(`nanddump -q -l 8192 -f /dev/null /dev/mtd1`), `sync`, then the rig's
+**reset pin** with FEL held: `--rr` is expected to show level 6. Recover
+as `tools/level-bootrom.sh` does: `fel-install.sh --uboot-only` (P6 writes
+level 0), then a plain reset.
+
+### 8c. During a read-retry storm (the incident of 2026-12-12)
+
+First that the boot0 area no longer retries (SPEC §5.4), with the module
+as the product loads it:
+
+```sh
+modprobe -r ctnand_rr; modprobe ctnand_rr          # enabled, boot_blocks=4
+systemd-run --unit=rrstorm sh -c 'while :; do nanddump --bb=dumpbad -q -f /dev/null /dev/mtd0; done'
+sleep 30; grep -E '^(level|sequences|boot_area_skips)' $D/stats
+```
+
+Expected: `sequences` 0, `boot_area_skips` grows, `level` 0; dmesg shows
+once `ECC read of page N in the boot0 area failed, not retried`.
+
+Then the incident's load, made on purpose: `systemctl stop rrstorm;
+modprobe -r ctnand_rr; modprobe ctnand_rr boot_blocks=0`, the same storm
+(now every programmed spl page runs the whole sequence), plus a second
+reader on a data partition so that the controller is busy with DMA page
+reads at the event (`nanddump --bb=dumpbad -q -f /dev/null` of `boot-b`
+in a loop). Per cycle, as in `tools/level-bootrom.sh`: 6-18 s of storm
+(random), `sync`, hold FEL, `echo b > /proc/sysrq-trigger` (the SSH
+command does not return), `fel-nandstate.py --rr`, release FEL, plain
+reset, look for the SPL banner. Eight cycles with sysrq-b, then eight with
+`echo c > /proc/sysrq-trigger` (panic=10).
+
+Expected in every cycle: the console shows either `restart: chip was at
+level K; level 0 written in N us ...` (K ≠ 0 in most cycles; `controller
+was busy` and `chip was busy` may appear; N below 50000) or `chip at level
+0, nothing to restore`; FEL `--rr` shows level 0; the plain reset boots.
+Record per cycle: event, K, N, flags, `--rr` level, SPL banner.
+
+STOP if: `FAILED` in a console line, `--rr` not level 0 after a covered
+event, or no SPL banner. Keep the console log, recover with
+`fel-install.sh --uboot-only`, report. A rig reset-pin event in the same
+storm (optional contrast) is expected to leave K ≠ 0 in some cycles (SPEC
+§5.3, residual risk).
+
+Afterwards: `systemctl stop rrstorm`, the second reader stopped, the
+module back as the product loads it (`modprobe -r ctnand_rr; modprobe
+ctnand_rr`), `kernel.panic` back to 10.
+
+Note for hwtest: `flash.rr-behaviour` (`rr.sh`) counts read-retry
+sequences on spl; with 0.2 there are none unless the module is loaded
+with `boot_blocks=0`.

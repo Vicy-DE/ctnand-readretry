@@ -61,9 +61,9 @@ Opcodes this code can send, and nothing else (`hynix_rr_op_allowed()`;
 | `36h` | start of a parameter frame | Hynix "set parameter" (L `nand_hynix.c:14`) |
 | `16h` | end of a parameter frame | Hynix "apply parameters" (L `nand_hynix.c:15`) |
 | `17h`, `04h`, `19h` | OTP entry | vendor/RFC sequence, no public name |
-| `00h` + 5 address cycles + `30h` | page read of row `0x200` only | standard READ PAGE |
+| `00h` + 5 address cycles + `30h` | page read of row `0x200` only: the OTP page (§3), and an array read before the read-back of an emergency restore (§5.3) | standard READ PAGE |
 | `38h` | OTP exit | vendor/RFC sequence |
-| `37h` | register read-back, only with `readback=1` (§7) | Hynix "get parameter" (V:797) |
+| `37h` | register read-back: with `readback=1`, and after an emergency restore (§7, §5.3) | Hynix "get parameter" (V:797) |
 
 **No program or erase command is ever sent**: not `80h`, `81h`, `85h`, `10h`,
 `11h`, `15h`, `1Ah`, `60h`, `D0h`, `D1h`. The writes in this specification go
@@ -247,22 +247,133 @@ would be lost (found by the model test).
 |---|---|---|
 | core aborts a retry (read error or failed write at a level ≠ 0) | work item restores as soon as the core releases the chip | core patched: `nand_do_read_ops()` returns to level 0 on every exit |
 | unload | yes | — |
-| reboot, halt, power-off, kexec | reboot notifier (priority 1, before MTD's own) | — |
+| reboot, halt, power-off, kexec | reboot notifier (priority 1, before MTD's own); for a reboot the restart handler checks again (§5.3) | — |
 | before the kernel starts | — | `board_quiesce_devices()` |
-| panic, `emergency_restart()`, sysrq-b | **no** (§5.3) | — |
+| panic, `emergency_restart()`, sysrq-b | restart handler and panic notifier, polled register access (§5.3) | — |
 
 V restores before leaving boot0 (VS:443-448).
 
-### 5.3 Why not on panic
+### 5.3 Restart and panic: the emergency restore
 
-Not feasible safely: the restore needs `chip->lock` and the controller lock
-(another CPU may hold them, stopped mid-transfer), and sunxi's `exec_op` sleeps
-(`readl_poll_timeout()`, completions); panic notifiers run in atomic context.
-A panic leaves the chip at a non-default level only if it hits during a retry
-sequence (microseconds to milliseconds) or within the short stale window after
-an aborted read. The next U-Boot with P6 writes level 0 again during NAND
-detection, but the boot ROM and SPL read before that. A power cycle always
-restores the power-on values.
+The registers keep their values through every warm reset: watchdog, reset
+pin and `FFh` (measured on board #1, 2026-12-12); only a power cycle
+restores the power-on values. If the SoC is reset while the chip is at a
+retry level, the boot ROM cannot read boot0 (seen at level 2) and falls
+back to FEL, on every warm reset, until something writes level 0 (U-Boot
+P6 at NAND detection, or this module) or the power is cut.
+
+The restore of §5.2 cannot run there: it needs `chip->lock` and the
+controller lock, which a stopped CPU may hold in the middle of a retry
+sequence, and sunxi's `exec_op()` sleeps (`readl_poll_timeout()`,
+completions). Restart handlers and panic notifiers run with interrupts off
+and the other CPUs stopped. So the module has a second path that needs
+neither (`ctrr_pio.c`):
+
+**Level tracking.** The module keeps the level the chip holds as far as it
+knows (`ctrr.hw`, written only with the chip claimed): *unknown* is stored
+before any operation that can change a register or mode (everything except
+`FFh` and `37h`), followed by `wmb()` so that the store is complete before
+the operation reaches the chip; the level is stored once its write
+completed. A tracked level 0 therefore always means the registers hold
+level 0; the emergency path then does nothing. Any other value, or a
+stale one, costs at most a restore that was not needed. Tested at every
+bus operation and page read of a retry workload (§12).
+
+**Polled restore**, armed once the chip is bound with a valid table (also
+with `probe_only`):
+
+1. At bind the module maps the controller's register window a second time
+   (sunxi_nand keeps its mapping private), takes chip select and R/B line
+   from the device tree (`reg`, `allwinner,rb` of the chip node, as
+   `sunxi_nand_chip_init()` does) and reads `NFC_CTL`, `NFC_TIMING_CTL`,
+   `NFC_TIMING_CFG` as sunxi_nand set them for the chip. `CTL` must select
+   that chip select and R/B pin with the controller enabled, outside DMA
+   mode; otherwise, or without an R/B line, the path stays off and the
+   module logs why (`state`: `emergency unavailable: ...`).
+2. At a restart or panic, with a tracked level other than 0, everything is
+   drawn from one budget of **50 ms**: every register access is charged
+   1 µs, every poll step 1 µs of `udelay()`; no access is made past the
+   budget. Steps (register use in §9.3):
+   - NFC interrupts off;
+   - let a command or a DMA page transfer of a stopped CPU end (up to
+     20 ms); if the controller stays busy, reset it like `sunxi_nfc_rst()`
+     and write the chip's timings back;
+   - ECC, randomizer and DMA mode off, the chip selected, stale flags
+     cleared;
+   - let the chip end a program or erase (R/B high, up to 15 ms) before
+     `FFh` could abort it; after that `FFh` is sent anyway: an aborted erase
+     is recoverable, a boot ROM that cannot read boot0 is not;
+   - level 0 exactly as in §5.2 (`hynix_rr_restore_defaults()`: `FFh`, the
+     eight frames, the allow-list of §2);
+   - one page read: the 2-byte read of row `0x200` of §3.1 step 9, outside
+     OTP mode an array read of block 2, page 0. On board #1, `37h` directly
+     after a write returned the values of the last read, not the ones just
+     written (BENCH-TEST.md section 7); the read also makes the chip use
+     level 0 before the reset;
+   - `37h` read-back of the eight registers (§7). A failed read or
+     read-back is reported but does not fail the restore.
+3. One `pr_emerg` line says what was found and done, e.g.
+   `ctnand_rr: restart: chip was at level 6; level 0 written in 196 us;
+   read back 2f 3e 54 9e 34 3e 4a 94 (level 0)`, or the step that failed
+   (`writing level 0 FAILED at "wait for R/B" ...`). An attempt that failed
+   is not repeated (a panic followed by a restart waits at most once).
+
+**Who calls it.**
+
+| Path | Mechanism |
+|---|---|
+| `reboot`, `systemctl reboot`, `reboot -f` | reboot notifier (§5.2); then the restart handler finds level 0, or restores if the notifier failed |
+| sysrq-b, `emergency_restart()` | restart handler: `machine_restart()` → `do_kernel_restart()`, priority 255 (before sunxi-wdt 128 and PSCI 129, which reset the SoC), returns `NOTIFY_DONE` |
+| panic with `panic=N`, N ≠ 0 (the product sets `panic=10`) | panic notifier (after `panic()` stopped the other CPUs); later `emergency_restart()`, where the restart handler finds level 0 |
+| panic with `panic=0` (Debian's default) | panic notifier. `panic()` never restarts then; the board is reset by the hardware watchdog, if armed, without a restart handler |
+| oops without `panic_on_oops` | none at the oops. A task killed inside the NAND core keeps `chip->lock`; an orderly reboot then hangs in the MTD core (also without this module); sysrq-b still works (restart handler) |
+| halt, power-off, kexec | reboot notifier (§5.2) |
+
+**Not covered (residual risk).**
+
+- A **hardware watchdog expiry** or the **reset pin** while the chip is
+  at a retry level: no software runs before the reset, and the A20
+  watchdog has no pretimeout interrupt. This includes every hang that
+  never reaches `panic()` (e.g. both CPUs stuck with interrupts off, the
+  class of the A20 freezes), and a crash kernel started by kdump (no
+  notifiers, not used on this product). The window is the time the chip
+  spends away from level 0: per page that needs read-retry, the retry
+  sequence (up to 7 levels, a few milliseconds); the boot0 area no longer
+  contributes (§5.4). System settings that turn detectable hangs into a
+  panic before the watchdog fires narrow it (`kernel.panic_on_oops=1`,
+  `kernel.softlockup_panic=1` with `kernel.watchdog_thresh` low enough that
+  2 × thresh is below the hardware watchdog's timeout).
+- The module's own **bind** (OTP read and first level-0 write, once per
+  load, milliseconds): the polled path is armed after it.
+- **No R/B line** in the device tree, a controller set-up that does not
+  match it, or a mapping that fails: the path stays off (logged at bind).
+- A restore that fails within the budget (controller wedged, R/B stuck
+  low): logged; the chip stays at its level until a power cycle or the
+  next U-Boot P6 that gets to run.
+- In every uncovered case a **power cycle** restores the power-on values,
+  and U-Boot with P6, once it runs, writes level 0 during NAND detection.
+
+### 5.4 No read-retry in the boot0 area
+
+The first blocks of the chip hold the SPL in the boot ROM's boot0 format
+(its own BCH code and scrambler seed): blocks 0-3, partition `spl` of the
+ctnand-dt layout (`layout.json`), pages 0-1023. A Linux ECC read there
+can never succeed, so every programmed page would run the whole retry
+sequence for nothing and keep the chip away from level 0 most of the time
+(the main source of long windows for §5.3).
+
+The module wraps `ecc.read_page`/`read_subpage`, which get the page, and
+sets `chip->read_retries` per page: 1 in the area, 8 elsewhere.
+`nand_do_read_ops()` (L `nand_base.c:3683`) reads it after the read
+returned, with the chip still claimed, and retries only while
+`retry_mode + 1 < read_retries`. An ECC failure in the area therefore ends
+exactly as without read-retry: the page counts as failed, the next page is
+read, `-EBADMSG` at the end. (Failing `setup_read_retry()` instead would
+make the core stop and return a short read.) Module parameter
+`boot_blocks` (default 4; 0 = retry everywhere); debugfs `stats`
+`boot_area_skips` counts the skipped pages, and the first one is logged.
+Raw reads (`nanddump --noecc`, MEMREAD mode 2) never use read-retry; the
+OTP read of §3 is not an ECC read and is not affected.
 
 ## 6. Accounting (Linux debugfs `stats`)
 
@@ -282,6 +393,7 @@ sets level 1.
 | `set_skipped` | level writes not sent because the chip already held the level (§5.1; expected 0) |
 | `stale_reads`, `stale_restores` | reads while left at a non-default level; restores by the module |
 | `out_of_order` | core steps other than 0,1,…,7,0 (expected 0) |
+| `boot_area_skips` | ECC failures in the boot0 area, not retried (§5.4) |
 
 Invariant (tested): `sequences = recovered + exhausted + io_aborts + set_aborts`
 when no sequence is open.
@@ -290,9 +402,13 @@ when no sequence is open.
 
 `CMD 37`, `ADDR r`, `DIN 1` per register (V `_vender_get_param()` V:806-827;
 used by V for modes 0/1, and in commented-out debug code for mode 2,
-V:1130-1169). Sent only with the module parameter `readback=1`: before the OTP
+V:1130-1169). Sent with the module parameter `readback=1`: before the OTP
 read, after writing level 0 (a mismatch refuses enabling), and on reading
-debugfs `regs`. Not part of the U-Boot patch.
+debugfs `regs`; and by the emergency restore (§5.3) after it wrote level 0
+and read one page, so that its log line shows what the chip holds. Board #1
+answered `37h` with the values of the table, but directly after a write
+with those of the last read (BENCH-TEST.md section 7). Not part of the
+U-Boot patch.
 
 ## 8. Failure behaviour
 
@@ -356,6 +472,40 @@ twice; for an address-only flush (zero command cycles) the second test sees
 the fix the chip receives `00h` inside the parameter frame (shown by
 `test/test_uboot_glue.c`).
 
+### 9.3 Linux, emergency restore: the controller's registers (`ctrr_pio.c`)
+
+Register offsets and bits as in L `sunxi_nand.c:32-158` (checked value by
+value against the 6.12 source). Each operation is one command word, the
+same `sunxi_nfc_exec_subop()` builds for the operation of §9.1
+(L:1764-1858):
+
+| Operation | NFC_REG_CMD | other registers |
+|---|---|---|
+| reset `FFh` | `SEND_CMD1` \| `FFh` \| `WAIT_FLAG` | |
+| `CMD 16h` | `SEND_CMD1` \| `16h` | |
+| `CMD 38h, WAIT` | `SEND_CMD1` \| `38h` \| `WAIT_FLAG` | |
+| `CMD 36h, ADDR a, DOUT d` | `SEND_CMD1` \| `36h` \| `SEND_ADR` \| `ADR_NUM(1)` \| `DATA_TRANS` \| `DATA_SWAP_METHOD` \| `ACCESS_DIR` | `ADDR_LOW` = a, `ADDR_HIGH` = 0, `CNT` = 1, RAM0[0] = d |
+| `CMD 37h, ADDR a, DIN 1` | `SEND_CMD1` \| `37h` \| `SEND_ADR` \| `ADR_NUM(1)` \| `DATA_TRANS` \| `DATA_SWAP_METHOD` | `ADDR_LOW` = a, `ADDR_HIGH` = 0, `CNT` = 1; then RAM0[0] |
+| READ PAGE of row `0x200`, 2 bytes | `SEND_CMD1` \| `00h` \| `SEND_ADR` \| `ADR_NUM(5)` \| `SEND_CMD2` \| `WAIT_FLAG` \| `DATA_TRANS` \| `DATA_SWAP_METHOD` | `ADDR_LOW` = row bits 0-15 << 16 (column 0), `ADDR_HIGH` = row bits 16-23, `RCMD_SET` = `30h`, `CNT` = 2; then RAM0[0..1] |
+
+Per operation: wait until `NFC_ST.CMD_FIFO_STATUS` is clear (as
+`sunxi_nfc_wait_cmd_fifo_empty()`, L:318-330), clear `CMD_INT_FLAG`,
+write the other registers, then `NFC_REG_CMD`; poll `CMD_INT_FLAG`
+(as `sunxi_nfc_wait_events()` in polling mode, L:278-316): at most 5 ms for
+an operation with `WAIT_FLAG`, 1 ms otherwise; clear it; read RAM0 for
+`37h` and the page read. Before the first operation (§5.3 step 2): `NFC_INT` = 0; while
+`CMD_FIFO_STATUS` or `STA` is set, wait up to 20 ms, then `NFC_RESET` as
+`sunxi_nfc_rst()` (L:332-347, up to 1 ms) and the saved timings back;
+`ECC_EN` and `RANDOM_EN` cleared in `NFC_ECC_CTL`; `NFC_CTL` = the saved
+value without `RAM_METHOD` (as after `sunxi_nfc_select_chip()`,
+L:415-444); `NFC_ST` flags cleared; wait up to 15 ms for
+`NFC_ST.RB_STATE(rb)`. The OTP read (§3) is never sent this way.
+
+`test/test_emergency.c` holds the command words to the bus cycles of
+`hynix_rr_op_cycles()` through the same NFC model the QEMU test puts
+behind sunxi's own encoder, and the register sequence to a register model
+of the controller.
+
 ## 10. Vendor, RFC and mainline compared
 
 | | V (boot0, mode 2) | R (RFC 2014) | mainline 1x-nm (L `nand_hynix.c`) | this spec |
@@ -386,7 +536,10 @@ chip generation and is not used.
 - That level writes take effect (fewer errors on aged pages at some level,
   or a different bit-error count on a known page).
 - Whether `FFh` resets the parameter registers; whether they survive a warm
-  reset (BENCH-TEST step 4).
+  reset (BENCH-TEST step 4). Answered on board #1: they survive both.
+- That the emergency restore (§5.3) drives the real controller as §9.3
+  says, from a restart and from a panic, and that the boot ROM then boots
+  (BENCH-TEST step 8).
 - Real ECC behaviour: which levels recover which pages, and the time cost.
 
 ## 12. How the code is held to this specification
@@ -404,6 +557,20 @@ chip generation and is not used.
   scenarios, including bus errors at every position of the OTP read. The
   output must equal `test/wire_trace.golden` and `test/qemu/wire_trace.golden`
   byte for byte, so a changed sequence cannot pass unnoticed.
+- `test/test_emergency.c`: the emergency restore of §5.3 on a register
+  model of the controller (`test/nfc_emu.c`) in front of the chip model:
+  the command words of §9.3, a clean restore cycle by cycle, faults (busy,
+  stuck and reset controller, DMA state left behind, busy chip, R/B stuck,
+  commands that never complete or are slow), every budget, random fault
+  combinations (the restore never takes longer than its budget), and a
+  stop at every bus operation and page read of a retry workload driven
+  like the module (tracked level 0 always means level 0 in the chip,
+  everything else is restored); on a chip model whose `37h` returns the
+  values of the last read, the read-back still shows level 0.
+- The QEMU test drives the same restore through the kernel's real restart
+  and panic paths (sysrq-b with `chip->lock` held, panic with a stuck
+  controller with `panic=-1` and `panic=0`, R/B stuck, reboot), and checks
+  §5.4 on the boot0 area and the first page after it.
 - `test/vendor-equivalence/` compiles V and VS unmodified against a mock
   controller and runs them and this code through the same scenarios on the
   same chip model. Every difference between the two bus traces must be
