@@ -170,6 +170,10 @@ needed for N page reads (0 write errors)`. Do this only after steps 1-5 have
 passed with the Linux module: U-Boot has no `probe_only` mode and runs the
 sequence on every boot.
 
+With P17 the SPL runs the same OTP read and level-0 write at every boot,
+before it reads U-Boot (console: `SPL: NAND read-retry level 0`); see
+section 9.
+
 ## 7. Results: board #1, 2026-12-12
 
 Chip `ad de 94 da 74 c4`, Debian kernel 6.12.121 armmp from a FEL RAM system,
@@ -351,3 +355,14 @@ ctnand_rr`), `kernel.panic` back to 10.
 Note for hwtest: `flash.rr-behaviour` (`rr.sh`) counts read-retry
 sequences on spl; with 0.2 there are none unless the module is loaded
 with `boot_blocks=0`.
+
+## 9. The SPL (P17; SPEC §5.5)
+
+The procedure is bench test T19 of the ctnand U-Boot repository
+(`BENCH-TEST.md` there), because it needs that SPL on the NAND together with
+its recovery patch P18. In short: leave the chip at levels 1 to 7 with
+`force_level` (`probe_only=1`, one read at the level), expire the hardware
+watchdog, and read the console. Expected wherever the boot ROM loads the
+SPL: `SPL: NAND read-retry level 0`, then U-Boot from copy A, at every
+level. Levels at which the boot ROM itself enters FEL (2 and 7 on the bench
+board) are outside the SPL's reach; there FEL is the expected result.

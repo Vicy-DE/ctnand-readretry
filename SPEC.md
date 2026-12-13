@@ -1,6 +1,7 @@
 # SPEC — Read-retry for the SK Hynix H27UCG8T2ATR-BC
 
-The one reference for the Linux module `ctnand_rr.ko` and the U-Boot patch P6.
+The one reference for the Linux module `ctnand_rr.ko`, the U-Boot patch P6
+and its SPL part, the U-Boot patch P17 (§5.5).
 Both run the same code for everything chip-specific: `hynix_rr.c` / `hynix_rr.h`
 (identity, sequences as data, OTP table validation, level tracking and retry
 accounting). Section numbers below are referred to from that code as "SPEC §n".
@@ -64,6 +65,11 @@ Opcodes this code can send, and nothing else (`hynix_rr_op_allowed()`;
 | `00h` + 5 address cycles + `30h` | page read of row `0x200` only: the OTP page (§3), and an array read before the read-back of an emergency restore (§5.3) | standard READ PAGE |
 | `38h` | OTP exit | vendor/RFC sequence |
 | `37h` | register read-back: with `readback=1`, and after an emergency restore (§7, §5.3) | Hynix "get parameter" (V:797) |
+
+The SPL part (P17, §5.5) also sends `90h` (READ ID, one address cycle `00h`,
+6 bytes in), before anything of this table and outside `hynix_rr_exec()`:
+it is the identification every NAND core sends first, and only the ID of §1
+lets anything else follow.
 
 **No program or erase command is ever sent**: not `80h`, `81h`, `85h`, `10h`,
 `11h`, `15h`, `1Ah`, `60h`, `D0h`, `D1h`. The writes in this specification go
@@ -251,7 +257,9 @@ would be lost (found by the model test).
 | before the kernel starts | — | `board_quiesce_devices()` |
 | panic, `emergency_restart()`, sysrq-b | restart handler and panic notifier, polled register access (§5.3) | — |
 
-V restores before leaving boot0 (VS:443-448).
+The SPL (P17, §5.5) writes level 0 at every boot before it reads U-Boot, and
+restores after every per-page retry sequence. V restores before leaving
+boot0 (VS:443-448).
 
 ### 5.3 Restart and panic: the emergency restore
 
@@ -350,8 +358,12 @@ with `probe_only`):
 - A restore that fails within the budget (controller wedged, R/B stuck
   low): logged; the chip stays at its level until a power cycle or the
   next U-Boot P6 that gets to run.
-- In every uncovered case a **power cycle** restores the power-on values,
-  and U-Boot with P6, once it runs, writes level 0 during NAND detection.
+- In every uncovered case a **power cycle** restores the power-on values.
+  If the boot ROM still loads the SPL at the level left behind, the SPL
+  with P17 writes level 0 before it reads U-Boot (§5.5), and U-Boot with P6
+  writes it again during NAND detection. If the boot ROM does not (levels 2
+  and 7 on the bench board, §5.5), it enters FEL; a power cycle or a FEL-loaded U-Boot
+  then helps.
 
 ### 5.4 No read-retry in the boot0 area
 
@@ -374,6 +386,60 @@ make the core stop and return a short read.) Module parameter
 `boot_area_skips` counts the skipped pages, and the first one is logged.
 Raw reads (`nanddump --noecc`, MEMREAD mode 2) never use read-retry; the
 OTP read of §3 is not an ECC read and is not affected.
+
+### 5.5 The SPL (U-Boot patch P17)
+
+What a warm reset at a retry level does at the next boot, measured on the
+bench board (2026-12-13, 15 resets, the level left behind read over FEL
+first): at
+level 0 the boot ROM loaded the SPL and the SPL loaded U-Boot (4 of 4); at
+levels 3 and 4 likewise (4 of 4); at level 1 the boot ROM loaded the SPL in
+both cases, but in one of them the SPL read neither U-Boot copy ("bad
+(-74)") and stopped; at level 2 (3 of 3) and in one of two cases at level 7
+the boot ROM did not load the SPL and entered FEL. Nothing after the boot
+ROM can change the boot ROM's own reads. From the SPL on, P17 makes the
+reads independent of the level the chip was left at.
+
+`uboot/sunxi_nand_spl_hynix_rr.c`, which U-Boot's sunxi SPL NAND driver
+(`sunxi_nand_spl.c`) includes and calls from two places:
+
+1. **NAND init** (`nand_init()`), after the driver's own `CMD FF`, `WAIT`:
+   READ ID (§2). Nothing follows unless the 6 bytes are those of §1.
+2. The OTP read of §3, up to 5 attempts (§3.3), each table validated by
+   `hynix_rr_parse()` (§4); then level 0 (§5.1). Bus cycle for bus cycle
+   what P6's `hynix_rr_init_chip()` sends.
+3. Then the 2-byte read of row `0x200` (§3.1 step 9; outside OTP mode an
+   array read of block 2, page 0, in the SPL area), as the emergency
+   restore does (§5.3): board #1 applies written registers at the next
+   array read (BENCH-TEST.md section 7), and every read of U-Boot after it
+   uses level 0.
+4. Console: `SPL: NAND read-retry level 0`; or, with no valid table after 5
+   attempts or a bus error in the level write or the read,
+   `SPL: NAND read-retry off (<errno>)`. Then nothing more is sent and the
+   SPL reads as without P17. Another chip: no message.
+5. **A page that ECC cannot correct** while U-Boot is read
+   (`nand_read_buffer()`; not the probes of the configuration detection):
+   for levels 1..7, the level (§5) and a new array read of the page, until
+   one decodes. Then, recovered or not, a restore (§5.2: `FFh`, level 0).
+   If no level decoded, the page is read once more at level 0, so that the
+   driver's own handling (its seed-period check, as fixed by ctnand P14)
+   finds the chip's page register as without P17. A recovered page:
+   `SPL: NAND page <n> read at retry level <L>`.
+6. Bus errors are bounded: every command waits at most the driver's
+   100 000 polls for completion. A failed level write ends the sequence;
+   the restore follows. A failed restore turns the per-page retry off.
+
+The table buffer (1026 bytes) is in the SPL's BSS, which on sun7i is in
+DRAM; both entry points run after DRAM init. About 1 KiB of SPL code.
+
+Differences from P6, none of them in a sequence: READ ID instead of the NAND
+core's ID table; no level tracking (the SPL never asks for the level the
+chip holds); the restore after a retry sequence starts with `FFh` where
+P6's core writes level 0 directly.
+
+What the SPL does when it still loads no U-Boot copy (a NAND reset and a
+second attempt, watchdog resets counted in the PMIC, then FEL) is ctnand
+U-Boot patch P18, not part of this project.
 
 ## 6. Accounting (Linux debugfs `stats`)
 
@@ -506,6 +572,26 @@ L:415-444); `NFC_ST` flags cleared; wait up to 15 ms for
 behind sunxi's own encoder, and the register sequence to a register model
 of the controller.
 
+### 9.4 U-Boot SPL (P17)
+
+The SPL writes the command words of §9.3 itself, through the driver's
+`nand_exec_cmd()` (wait until the command FIFO is empty, clear
+`CMD_INT_FLAG`, write `NFC_REG_CMD`, poll `CMD_INT_FLAG`; each wait at most
+100 000 polls). `ADDR_LOW` holds the one address cycle (for the page read:
+row `0x200` << 16, `ADDR_HIGH` = 0, `RCMD_SET` as the driver's
+`nand_load_page()` sets it, `30h` in the low byte). In addition to §9.3:
+
+| Operation | NFC_REG_CMD | other registers |
+|---|---|---|
+| READ ID: `CMD 90h, ADDR 00h, DIN 6` | `SEND_CMD1` \| `90h` \| `SEND_ADR` \| `ADR_NUM(1)` \| `DATA_TRANS` \| `DATA_SWAP_METHOD` | `ADDR_LOW` = 0, `CNT` = 6; then RAM0[0..5] |
+| `ADDR CCh` (§3.1 step 3) | `SEND_ADR` \| `ADR_NUM(1)` | `ADDR_LOW` = CCh |
+| `DOUT 4Dh` (step 4) | `DATA_TRANS` \| `DATA_SWAP_METHOD` \| `ACCESS_DIR` | `CNT` = 1, RAM0[0] = 4Dh |
+| `DIN 1024` (step 10) | `DATA_TRANS` \| `DATA_SWAP_METHOD` | `CNT` = 1024; then RAM0[0..1023] |
+
+`NFC_ECC_CTL` is written 0 at init and before every level write: a page read
+that ECC could not correct returns with ECC and randomizer still enabled,
+and the randomizer would scramble the data byte of a parameter frame.
+
 ## 10. Vendor, RFC and mainline compared
 
 | | V (boot0, mode 2) | R (RFC 2014) | mainline 1x-nm (L `nand_hynix.c`) | this spec |
@@ -541,6 +627,8 @@ chip generation and is not used.
   says, from a restart and from a panic, and that the boot ROM then boots
   (BENCH-TEST step 8).
 - Real ECC behaviour: which levels recover which pages, and the time cost.
+- That the SPL (§5.5) boots at every level at which the boot ROM still loads
+  it (ctnand U-Boot BENCH-TEST.md, T19).
 
 ## 12. How the code is held to this specification
 
@@ -567,6 +655,19 @@ chip generation and is not used.
   like the module (tracked level 0 always means level 0 in the chip,
   everything else is restored); on a chip model whose `37h` returns the
   values of the last read, the read-back still shows level 0.
+- `test/test_spl_glue.c`: the SPL part (§5.5, `uboot/sunxi_nand_spl_hynix_rr.c`)
+  included into a transcription of what it uses from U-Boot's
+  `sunxi_nand_spl.c`, each command word through the NFC model to the chip
+  model: from every level 0-7 the init sends READ ID, then exactly P6's
+  cycles (compared with a run of `hynix_rr_init_chip()`), then the read of
+  row `0x200`, and leaves level 0 in use; other IDs get READ ID only; an
+  invalid table gets 5 OTP reads, each with its exit, and no level; a
+  command that never completes, at every position: bounded, the exit always
+  sent, read-retry on only with level 0 in use; a chip caught mid-operation
+  takes nothing before `FFh`; the per-page retry for a page that decodes at
+  level 1..7 or at none, cycle by cycle, and after a failed level write.
+  The ctnand U-Boot repository runs the real driver with this file on a
+  register model of the controller with ECC (`tests/spl-rr`).
 - The QEMU test drives the same restore through the kernel's real restart
   and panic paths (sysrq-b with `chip->lock` held, panic with a stuck
   controller with `panic=-1` and `panic=0`, R/B stuck, reboot), and checks

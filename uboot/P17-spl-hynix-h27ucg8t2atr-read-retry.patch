@@ -1,0 +1,354 @@
+From 7c02a119a41e53628a5b9f0dd22c6af85a9aa9ac Mon Sep 17 00:00:00 2001
+From: Vicy-DE <maier_victor@web.de>
+Date: Sun, 13 Dec 2026 07:35:31 +0100
+Subject: [PATCH] mtd: rawnand: sunxi_spl: default read level for the
+ H27UCG8T2ATR-BC
+
+The SK Hynix H27UCG8T2ATR-BC keeps its eight read-retry registers through
+every warm reset: watchdog, reset pin and RESET (FFh); only a power cycle
+restores them. A reset while Linux or U-Boot reads at a retry level leaves
+the chip there. At some levels the boot ROM still loads the SPL, but the
+SPL cannot read either U-Boot copy and stops (seen at level 1 on a
+Cubietruck); a power cycle or a U-Boot loaded over FEL was the only way
+out.
+
+At NAND init, after the reset, the SPL now does what U-Boot proper does
+at NAND detection (P6) for this chip ID only: read the OTP table (up to
+five attempts), validate it with hynix_rr_parse() (header 08 08, at least
+two intact copies, all intact copies equal, not flat), write level 0 and
+read one page, so that the reads after it use level 0. A page that ECC
+cannot correct is read again at levels 1 to 7 until one decodes, then
+level 0 is restored (RESET, then level 0), so worn pages of a U-Boot copy
+can still be read. If none decodes, the page is loaded once more at level
+0 and the existing handling (seed period check) runs as before.
+
+For another chip, or a table that fails its checks, nothing more is sent
+and the SPL reads as before. The commands are FFh, 90h, 36h, 16h, 17h,
+04h, 19h, 00h, 30h and 38h; no program or erase command. The table
+buffer lives in the SPL's BSS (DRAM). About 1 KiB of SPL code.
+---
+ drivers/mtd/nand/raw/Kconfig                  |  22 +-
+ drivers/mtd/nand/raw/Makefile                 |   1 +
+ drivers/mtd/nand/raw/sunxi_nand_spl.c         |  21 ++
+ .../mtd/nand/raw/sunxi_nand_spl_hynix_rr.c    | 217 ++++++++++++++++++
+ 4 files changed, 259 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c
+
+diff --git a/drivers/mtd/nand/raw/Kconfig b/drivers/mtd/nand/raw/Kconfig
+index 74d4fd5..9cd3fa3 100644
+--- a/drivers/mtd/nand/raw/Kconfig
++++ b/drivers/mtd/nand/raw/Kconfig
+@@ -416,8 +416,26 @@ config NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
+ 	  The default thresholds are written back before the kernel starts.
+ 	  The OTP access sends FFh 36h 16h 17h 04h 19h 00h 30h 38h, no
+ 	  program or erase command. Other chips are not affected.
+-	  U-Boot proper only; the SPL is unchanged. On by default with
+-	  NAND_SUNXI because it does nothing for any other chip.
++	  U-Boot proper; SPL_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY is the
++	  SPL part. On by default with NAND_SUNXI because it does nothing
++	  for any other chip.
++
++config SPL_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
++	bool "Default read level and read-retry for the H27UCG8T2ATR-BC in the SPL"
++	depends on SPL_NAND_SUPPORT && NAND_SUNXI
++	depends on NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
++	default y
++	help
++	  The H27UCG8T2ATR-BC keeps its read-retry registers through a
++	  warm reset (watchdog, reset pin, RESET). A reset while Linux or
++	  U-Boot reads at a retry level leaves the chip there, and the SPL
++	  may then not read U-Boot. With this option the sunxi SPL reads
++	  the OTP table at NAND init, as U-Boot does, writes the default
++	  level (level 0) before it reads U-Boot, and reads a page that
++	  ECC cannot correct again at the seven other levels, restoring
++	  level 0 after that. For another chip, or a table that fails its
++	  checks, nothing more is sent and the SPL reads as without this
++	  option. About 1 KiB of SPL code.
+ 
+ config NAND_ARASAN
+ 	bool "Configure Arasan Nand"
+diff --git a/drivers/mtd/nand/raw/Makefile b/drivers/mtd/nand/raw/Makefile
+index e804e21..62f42c8 100644
+--- a/drivers/mtd/nand/raw/Makefile
++++ b/drivers/mtd/nand/raw/Makefile
+@@ -90,6 +90,7 @@ obj-$(CONFIG_NAND_FSL_IFC) += fsl_ifc_spl.o
+ obj-$(CONFIG_NAND_MXC) += mxc_nand_spl.o
+ obj-$(CONFIG_NAND_MXS) += mxs_nand_spl.o mxs_nand.o
+ obj-$(CONFIG_NAND_SUNXI) += sunxi_nand_spl.o
++obj-$(CONFIG_SPL_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY) += hynix_rr.o
+ obj-$(CONFIG_NAND_MT7621) += mt7621_nand_spl.o mt7621_nand.o
+ 
+ endif # drivers
+diff --git a/drivers/mtd/nand/raw/sunxi_nand_spl.c b/drivers/mtd/nand/raw/sunxi_nand_spl.c
+index 6de0b0a..675d70b 100644
+--- a/drivers/mtd/nand/raw/sunxi_nand_spl.c
++++ b/drivers/mtd/nand/raw/sunxi_nand_spl.c
+@@ -95,6 +95,19 @@ struct nfc_config {
+ 	bool valid;
+ };
+ 
++/* sunxi_nand_spl_hynix_rr.c: read-retry of the SK Hynix H27UCG8T2ATR-BC */
++#if CONFIG_IS_ENABLED(NAND_HYNIX_H27UCG8T2ATR_READ_RETRY)
++static void hrr_spl_init(void);
++static int hrr_spl_retry(const struct nfc_config *conf, u32 offs, void *dest);
++#else
++static inline void hrr_spl_init(void) {}
++static inline int hrr_spl_retry(const struct nfc_config *conf, u32 offs,
++				void *dest)
++{
++	return -EIO;
++}
++#endif
++
+ /* minimal "boot0" style NAND support for Allwinner A20 */
+ 
+ /* random seed used by linux */
+@@ -198,6 +211,8 @@ void nand_init(void)
+ 
+ 	/* reset NAND */
+ 	nand_exec_cmd(NFC_SEND_CMD1 | NFC_WAIT_FLAG | NAND_CMD_RESET);
++	/* the chip may still be at a read-retry level: back to level 0 */
++	hrr_spl_init();
+ }
+ 
+ static void nand_apply_config(const struct nfc_config *conf)
+@@ -488,6 +503,8 @@ static int nand_read_buffer(struct nfc_config *conf, uint32_t offs,
+ 			return -1;
+ 
+ 		ret = nand_read_page(conf, offs, dest, conf->page_size);
++		if (ret < 0)
++			ret = hrr_spl_retry(conf, offs, dest);
+ 		/*
+ 		 * The ->nseeds value should be equal to the number of pages
+ 		 * in an eraseblock. Since we don't know this information in
+@@ -549,3 +566,7 @@ void nand_deselect(void)
+ #endif
+ 	clrbits_le32(&ccm->nand0_clk_cfg, CCM_NAND_CTRL_ENABLE | AHB_DIV_1);
+ }
++
++#if CONFIG_IS_ENABLED(NAND_HYNIX_H27UCG8T2ATR_READ_RETRY)
++#include "sunxi_nand_spl_hynix_rr.c"
++#endif
+diff --git a/drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c b/drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c
+new file mode 100644
+index 0000000..68f4cbb
+--- /dev/null
++++ b/drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c
+@@ -0,0 +1,217 @@
++// SPDX-License-Identifier: GPL-2.0+
++/*
++ * Read-retry for the SK Hynix H27UCG8T2ATR-BC in the sunxi NAND SPL (U-Boot
++ * patch P17). sunxi_nand_spl.c includes this file at its end and calls the
++ * two entry points; it uses that file's register helpers. "SPEC §n" is
++ * SPEC.md of ctnand-readretry.
++ *
++ * The chip keeps its eight read-retry registers through every warm reset
++ * (watchdog, reset pin, RESET FFh); only a power cycle restores them
++ * (SPEC §5.3). A reset while Linux or U-Boot reads at a retry level leaves
++ * the chip at that level, and the SPL may then read no U-Boot copy.
++ *
++ * - hrr_spl_init(), from nand_init() right after RESET FFh: READ ID; for
++ *   this chip only: read the OTP table (SPEC §3, up to 5 attempts),
++ *   validate it with hynix_rr_parse() (SPEC §4, the code of P6 and of the
++ *   Linux module), write level 0 (SPEC §5) and read one page, so that the
++ *   reads after it use level 0 (SPEC §5.3, §5.5).
++ * - hrr_spl_retry(), from nand_read_buffer() for a page that ECC cannot
++ *   correct: the page again at levels 1..7 until one decodes, then level 0
++ *   restored (SPEC §5.1, §5.2: FFh, then level 0).
++ *
++ * Another chip, or no valid table: nothing is sent after READ ID or after
++ * the OTP reads, and the SPL reads as it did without this file. The
++ * sequences are those of SPEC §3 and §5, as NFC command words (SPEC §9.3,
++ * §9.4); no program or erase command can be sent.
++ *
++ * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
++ */
++
++#include "hynix_rr.h"
++
++#define HRR_SPL_DIN	(NFC_DATA_TRANS | NFC_DATA_SWAP_METHOD)
++#define HRR_SPL_DOUT	(HRR_SPL_DIN | NFC_ACCESS_DIR)
++#define HRR_SPL_CMD(c)	(NFC_SEND_CMD1 | (c))
++#define HRR_SPL_RESET	(HRR_SPL_CMD(HYNIX_RR_CMD_RESET) | NFC_WAIT_FLAG)
++#define HRR_SPL_SETP	(HRR_SPL_CMD(HYNIX_RR_CMD_SET_PARAM) | NFC_SEND_ADDR | \
++			 HRR_SPL_DOUT)
++/* READ PAGE: 00h, 2 column and 3 row cycles, 30h, wait, data in */
++#define HRR_SPL_READ	(HRR_SPL_CMD(HYNIX_RR_CMD_READ0) | NFC_SEND_ADDR | \
++			 (4 << NFC_ADDR_NUM_OFFSET) | NFC_SEND_CMD2 | \
++			 NFC_WAIT_FLAG | HRR_SPL_DIN)
++
++struct hrr_spl_op {
++	u32 cmd;	/* NFC_CMD */
++	u8 addr;	/* one address cycle */
++	u8 data;	/* one byte to the chip */
++};
++
++/* SPEC §3.1 steps 1-8 */
++static const struct hrr_spl_op hrr_spl_otp_entry[] = {
++	{ .cmd = HRR_SPL_RESET },
++	{ .cmd = HRR_SPL_SETP, .addr = HYNIX_RR_OTP_REG_A,
++	  .data = HYNIX_RR_OTP_VAL_A },
++	{ .cmd = NFC_SEND_ADDR, .addr = HYNIX_RR_OTP_REG_B },
++	{ .cmd = HRR_SPL_DOUT, .data = HYNIX_RR_OTP_VAL_B },
++	{ .cmd = HRR_SPL_CMD(HYNIX_RR_CMD_APPLY) },
++	{ .cmd = HRR_SPL_CMD(HYNIX_RR_CMD_OTP_1) },
++	{ .cmd = HRR_SPL_CMD(HYNIX_RR_CMD_OTP_2) },
++	{ .cmd = HRR_SPL_CMD(HYNIX_RR_CMD_OTP_3) },
++};
++
++/* SPEC §3.2, always sent */
++static const struct hrr_spl_op hrr_spl_otp_exit[] = {
++	{ .cmd = HRR_SPL_RESET },
++	{ .cmd = HRR_SPL_CMD(HYNIX_RR_CMD_OTP_EXIT) | NFC_WAIT_FLAG },
++};
++
++static struct {
++	struct hynix_rr_table t;
++	u8 raw[HYNIX_RR_RAW_BYTES];	/* one OTP read; the SPL BSS is in DRAM */
++	bool ok;			/* table valid, level 0 written */
++} hrr_spl;
++
++/*
++ * One NFC command (SPEC §9.3): ADDR_LOW = @addr (one address cycle, or
++ * column and row of a page read), CNT = @cnt; data out: the byte at @buf,
++ * data in: @cnt bytes to @buf.
++ */
++static int hrr_spl_nfc(u32 cmd, u32 addr, u32 cnt, u8 *buf)
++{
++	int ret;
++
++	writel(addr, SUNXI_NFC_BASE + NFC_ADDR_LOW);
++	writel(cnt, SUNXI_NFC_BASE + NFC_CNT);
++	if (cmd & NFC_ACCESS_DIR)
++		writel(*buf, SUNXI_NFC_BASE + NFC_RAM0_BASE);
++	ret = nand_exec_cmd(cmd);
++	if (!ret && (cmd & (NFC_DATA_TRANS | NFC_ACCESS_DIR)) == NFC_DATA_TRANS)
++		memcpy_fromio(buf, SUNXI_NFC_BASE + NFC_RAM0_BASE, cnt);
++	return ret;
++}
++
++/* @n operations of a table; stop at the first error unless @all */
++static int hrr_spl_ops(const struct hrr_spl_op *op, int n, bool all)
++{
++	int ret = 0, r;
++
++	for (; n--; op++) {
++		r = hrr_spl_nfc(op->cmd, op->addr, 1, (u8 *)&op->data);
++		if (!ret)
++			ret = r;
++		if (ret && !all)
++			break;
++	}
++	return ret;
++}
++
++/* SPEC §3.1 step 9: READ PAGE of row 0x200, column 0, 2 bytes */
++static int hrr_spl_read_row(u8 *buf)
++{
++	writel(0, SUNXI_NFC_BASE + NFC_ADDR_HIGH);
++	writel((NFC_CMD_RNDOUTSTART << NFC_RANDOM_READ_CMD1_OFFSET) |
++	       (NFC_CMD_RNDOUT << NFC_RANDOM_READ_CMD0_OFFSET) |
++	       (NFC_CMD_READSTART << NFC_READ_CMD_OFFSET),
++	       SUNXI_NFC_BASE + NFC_RCMD_SET);
++	return hrr_spl_nfc(HRR_SPL_READ, HYNIX_RR_OTP_PAGE << 16,
++			   HYNIX_RR_HDR_BYTES, buf);
++}
++
++/* SPEC §3: one OTP read into hrr_spl.raw; the exit is always sent */
++static int hrr_spl_read_otp(void)
++{
++	int ret, r;
++
++	ret = hrr_spl_ops(hrr_spl_otp_entry, ARRAY_SIZE(hrr_spl_otp_entry),
++			  false);
++	if (!ret)
++		ret = hrr_spl_read_row(hrr_spl.raw);
++	if (!ret)
++		ret = hrr_spl_nfc(HRR_SPL_DIN, 0, HYNIX_RR_OTP_BYTES,
++				  hrr_spl.raw + HYNIX_RR_HDR_BYTES);
++	r = hrr_spl_ops(hrr_spl_otp_exit, ARRAY_SIZE(hrr_spl_otp_exit), true);
++	return ret ? ret : r;
++}
++
++/*
++ * SPEC §5: row @level of the table, one 36h/address/data + 16h frame per
++ * register; with @restore FFh first (SPEC §5.2). ECC and randomizer off
++ * for these raw transfers: a failed nand_read_page() leaves them on.
++ */
++static int hrr_spl_set_level(int level, bool restore)
++{
++	int i, ret = 0;
++
++	writel(0, SUNXI_NFC_BASE + NFC_ECC_CTL);
++	if (restore)
++		ret = hrr_spl_nfc(HRR_SPL_RESET, 0, 0, NULL);
++	for (i = 0; i < HYNIX_RR_REGS && !ret; i++) {
++		ret = hrr_spl_nfc(HRR_SPL_SETP, hynix_rr_reg_addr[i], 1,
++				  &hrr_spl.t.val[level][i]);
++		if (!ret)
++			ret = hrr_spl_nfc(HRR_SPL_CMD(HYNIX_RR_CMD_APPLY), 0, 0,
++					  NULL);
++	}
++	return ret;
++}
++
++/* SPEC §5.5: from nand_init(), after RESET FFh */
++static void hrr_spl_init(void)
++{
++	struct hynix_rr_parse_info info;
++	u8 id[HYNIX_RR_ID_BYTES];
++	int i, ret = -EBADMSG;
++
++	hrr_spl.ok = false;
++	writel(0, SUNXI_NFC_BASE + NFC_ECC_CTL);
++	if (hrr_spl_nfc(HRR_SPL_CMD(NAND_CMD_READID) | NFC_SEND_ADDR |
++			HRR_SPL_DIN, 0, sizeof(id), id) ||
++	    !hynix_rr_id_matches(id, sizeof(id)))
++		return;
++
++	for (i = 0; ret && i < HYNIX_RR_OTP_ATTEMPTS; i++) {
++		ret = hrr_spl_read_otp();
++		if (!ret && hynix_rr_parse(hrr_spl.raw,
++					   hrr_spl.raw + HYNIX_RR_HDR_BYTES,
++					   &hrr_spl.t, &info))
++			ret = -EBADMSG;
++	}
++	if (!ret)
++		ret = hrr_spl_set_level(0, false);
++	if (!ret)
++		ret = hrr_spl_read_row(id);
++	if (ret) {
++		printf("SPL: NAND read-retry off (%d)\n", ret);
++		return;
++	}
++	hrr_spl.ok = true;
++	puts("SPL: NAND read-retry level 0\n");
++}
++
++/*
++ * SPEC §5.5: the page at @offs did not decode. Read it at levels 1..7
++ * until one decodes, then restore level 0. If none decodes, the page is
++ * read once more at level 0, so that the caller finds it in the chip's
++ * page register as without this retry. Returns the last nand_read_page().
++ */
++static int hrr_spl_retry(const struct nfc_config *conf, u32 offs, void *dest)
++{
++	int level, ret = -EIO;
++
++	if (!hrr_spl.ok)
++		return ret;
++	for (level = 1; level < HYNIX_RR_LEVELS && ret < 0; level++) {
++		if (hrr_spl_set_level(level, false) ||
++		    nand_load_page(conf, offs))
++			break;
++		ret = nand_read_page(conf, offs, dest, conf->page_size);
++	}
++	if (hrr_spl_set_level(0, true))
++		hrr_spl.ok = false;
++	if (ret >= 0)
++		printf("SPL: NAND page %u read at retry level %d\n",
++		       offs / conf->page_size, level - 1);
++	else
++		nand_load_page(conf, offs);
++	return ret;
++}

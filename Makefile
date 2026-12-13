@@ -38,8 +38,10 @@ HEADERS	:= hynix_rr.h ctrr_pio.h $(wildcard test/*.h test/uboot_shim/*.h \
 CORE_TESTS	:= test_otp_parse test_retry_model
 UBOOT_TESTS	:= test_uboot_glue test_wire_trace
 PIO_TESTS	:= test_emergency
+# the SPL part of the U-Boot patches (P17) on the NFC and chip models
+SPL_TESTS	:= test_spl_glue
 TOOLS		:= print_sequences
-PROGS		:= $(addprefix $(USER_DIR)/,$(CORE_TESTS) $(UBOOT_TESTS) $(PIO_TESTS) $(TOOLS))
+PROGS		:= $(addprefix $(USER_DIR)/,$(CORE_TESTS) $(UBOOT_TESTS) $(PIO_TESTS) $(SPL_TESTS) $(TOOLS))
 
 USER_CC = $(HOSTCC) $(USER_CFLAGS) -I$(CURDIR) -I$(CURDIR)/test
 
@@ -62,6 +64,9 @@ $(addprefix $(USER_DIR)/,$(UBOOT_TESTS)): $(USER_DIR)/%: test/%.c $(CORE) $(MODE
 $(addprefix $(USER_DIR)/,$(PIO_TESTS)): $(USER_DIR)/%: test/%.c $(CORE) $(MODEL) $(PIO) $(HEADERS) | $(USER_DIR)
 	$(USER_CC) $< $(CORE) $(MODEL) $(PIO) -o $@
 
+$(addprefix $(USER_DIR)/,$(SPL_TESTS)): $(USER_DIR)/%: test/%.c uboot/sunxi_nand_spl_hynix_rr.c $(CORE) $(MODEL) test/sunxi_nfc_model.c $(HEADERS) | $(USER_DIR)
+	$(USER_CC) $< $(CORE) $(MODEL) test/sunxi_nfc_model.c -o $@
+
 $(USER_DIR)/print_sequences: tools/print_sequences.c $(CORE) $(HEADERS) | $(USER_DIR)
 	$(USER_CC) $< $(CORE) -o $@
 
@@ -74,6 +79,7 @@ check: user
 	$(USER_DIR)/test_retry_model
 	$(USER_DIR)/test_uboot_glue
 	$(USER_DIR)/test_emergency
+	$(USER_DIR)/test_spl_glue
 	$(USER_DIR)/test_wire_trace >$(USER_DIR)/wire_trace.txt
 	@if cmp -s test/wire_trace.golden $(USER_DIR)/wire_trace.txt; then \
 		echo "test_wire_trace: $$(grep -c '^==' test/wire_trace.golden) scenarios," \
