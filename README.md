@@ -46,6 +46,8 @@ bench:
 | `make vendor-check`: Allwinner's boot0 code, compiled unmodified, against this code on the same chip model | 36 scenarios: 13 cycle-identical, 23 differ only by the deviations SPEC.md documents, 0 undocumented; comparator self-test 10/10 |
 | `tools/build-kmod.sh`: module for 6.12.121 and 6.18.38, plain and `W=1` | 0 warnings; vermagic and all symbol CRCs match the Debian kernel; sparse (`C=2`) clean |
 | `uboot/build-check.sh`: P6 and P17 on U-Boot 2023.01 | apply without fuzz; Cubietruck builds with the options default, on and off; 0 warnings in touched files; the SPL grows by 1 080 B (21 428 to 22 508 B on that configuration) |
+| U-Boot's `checkpatch.pl` (2023.01, its `.checkpatch.conf`) on P17 | 0 errors, 0 checks, 2 warnings `PREFER_IF`: the `#if` around the stubs of the two entry points and around the `#include` of the glue, which must stay preprocessor conditionals (the glue does not compile without its option) |
+| In the ctnand U-Boot build (`ctnand-rr-bc`, with its other SPL patches) | the SPL grows by 1 008 B; `tests/spl-rr` there runs the patched SPL driver on a controller model with a read-retry model of the chip: from every level 0-7 the SPL writes level 0 and loads U-Boot |
 
 The simulated chip encodes this project's reading of the sources. It cannot
 show what the real chip does; SPEC §11 lists what the bench test must answer.
