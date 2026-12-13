@@ -18,31 +18,48 @@
  * chip->controller->ops->exec_op(), which is what the core's internal
  * nand_exec_op() does.
  *
+ * Restart and panic (SPEC §5.3): a restart handler and a panic notifier
+ * write level 0 through ctrr_pio.c, which drives the controller's
+ * registers directly (an own mapping of sunxi_nand's register window) by
+ * polling with a time budget. They take no lock and call nothing that can
+ * sleep.
+ *
  * Locking order: mtd_table_mutex (MTD notifier context) -> ctrr.lock ->
  * chip->lock -> chip->controller->lock. The last two are taken like
  * nand_get_device() does. setup_read_retry() and the ECC read wrappers are
  * called by the core with both chip locks held; the level and the counters
- * in ctrr.rr are only changed under chip->lock.
+ * in ctrr.rr and ctrr.hw are only changed under chip->lock. The restart handler and the panic notifier take no lock.
  *
  * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/atomic.h>
 #include <linux/debugfs.h>
+#include <linux/delay.h>
 #include <linux/device.h>
+#include <linux/io.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mtd/rawnand.h>
 #include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/panic_notifier.h>
+#include <linux/platform_device.h>
 #include <linux/printk.h>
+#include <linux/rcupdate.h>
 #include <linux/reboot.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/string.h>
 #include <linux/workqueue.h>
 
+#include "ctrr_pio.h"
 #include "hynix_rr.h"
+#ifdef CTRR_TEST_NFC_EMU
+#include "simsunxi_nfc.h"	/* QEMU test build only (test/qemu) */
+#endif
 
 #define CTRR_DRIVER	"sunxi_nand"	/* the only controller analysed (SPEC §9.1) */
 
@@ -103,8 +120,24 @@ static struct ctrr {
 
 	struct delayed_work restore_work;
 	struct dentry *dbg;
+
+	/* emergency restore (SPEC §5.3); see ctrr_hw_note() */
+	int hw;				/* level in the chip as far as known */
+	bool pio_ok;			/* bound, table valid, registers mapped */
+	struct ctrr_mmio {
+		void __iomem *base;	/* our own mapping of the NFC registers */
+	} mmio;
+	const struct ctrr_pio_ops *pio_ops;
+	void *pio_ctx;
+	struct ctrr_pio_cfg pio_cfg;
+	char pio_reason[96];		/* why the polled path is not usable */
+	atomic_t emerg_busy;		/* an emergency restore is running or failed */
+	const char *emerg_why;		/* the last one, for debugfs */
+	struct ctrr_emerg_report emerg;
 } ctrr = {
 	.lock = __MUTEX_INITIALIZER(ctrr.lock),
+	.hw = HYNIX_RR_LEVEL_UNKNOWN,
+	.pio_reason = "not bound",
 };
 
 /* --- chip access ---------------------------------------------------------- */
@@ -205,8 +238,27 @@ static int ctrr_exec_op(struct nand_chip *chip, const struct hynix_rr_op *op,
 	}
 }
 
+/*
+ * ctrr.hw is the level the emergency path (SPEC §5.3) reads, without a
+ * lock, on a CPU that has stopped the others. It is only written with the
+ * chip claimed: HYNIX_RR_LEVEL_UNKNOWN before any operation that can change
+ * a register (ctrr_io_exec()), the level once the write is complete. The
+ * wmb() there completes the store before the operation reaches the chip,
+ * so 0 seen by the emergency path means the registers hold level 0; any
+ * other value, or a stale one, only costs a restore that was not needed.
+ */
+static void ctrr_hw_note(int level)
+{
+	WRITE_ONCE(ctrr.hw, level);
+}
+
 static int ctrr_io_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 {
+	if (ctrr_op_may_change_regs(op) &&
+	    READ_ONCE(ctrr.hw) != HYNIX_RR_LEVEL_UNKNOWN) {
+		ctrr_hw_note(HYNIX_RR_LEVEL_UNKNOWN);
+		wmb();	/* the store completes before the chip sees the operation */
+	}
 	return ctrr_exec_op(ctx, op, buf, false);
 }
 
@@ -262,6 +314,7 @@ static int ctrr_setup_read_retry(struct nand_chip *chip, int level)
 	int ret;
 
 	ret = hynix_rr_setup_read_retry(&io, &ctrr.table, &ctrr.rr, level);
+	ctrr_hw_note(ctrr.rr.level);
 	if (ret) {
 		pr_err_ratelimited("setting level %d failed (%d), level 0 will be restored\n",
 				   level, ret);
@@ -363,6 +416,7 @@ static int ctrr_write_level(struct nand_chip *chip, unsigned int level)
 	else
 		ret = hynix_rr_restore_defaults(&io, &ctrr.table);
 	hynix_rr_note_set(&ctrr.rr, level, !ret, HYNIX_RR_BY_MODULE);
+	ctrr_hw_note(ctrr.rr.level);
 	return ret;
 }
 
@@ -390,6 +444,250 @@ static void ctrr_restore_fn(struct work_struct *work)
 	}
 	ctrr_release_chip(chip);
 }
+
+/* --- emergency restore: restart and panic (SPEC §5.3) ---------------------- */
+
+static u32 ctrr_mmio_readl(void *ctx, unsigned int off)
+{
+	return readl(((struct ctrr_mmio *)ctx)->base + off);
+}
+
+static void ctrr_mmio_writel(void *ctx, unsigned int off, u32 val)
+{
+	writel(val, ((struct ctrr_mmio *)ctx)->base + off);
+}
+
+static u8 ctrr_mmio_readb(void *ctx, unsigned int off)
+{
+	return readb(((struct ctrr_mmio *)ctx)->base + off);
+}
+
+static void ctrr_mmio_writeb(void *ctx, unsigned int off, u8 val)
+{
+	writeb(val, ((struct ctrr_mmio *)ctx)->base + off);
+}
+
+static void ctrr_mmio_udelay(void *ctx, unsigned int us)
+{
+	udelay(us);
+}
+
+static const struct ctrr_pio_ops ctrr_mmio_ops = {
+	.rd32 = ctrr_mmio_readl,
+	.wr32 = ctrr_mmio_writel,
+	.rd8 = ctrr_mmio_readb,
+	.wr8 = ctrr_mmio_writeb,
+	.delay_us = ctrr_mmio_udelay,
+};
+
+static __printf(1, 2) int ctrr_pio_refuse(const char *fmt, ...)
+{
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(ctrr.pio_reason, sizeof(ctrr.pio_reason), fmt, ap);
+	va_end(ap);
+	return -ENODEV;
+}
+
+#ifdef CTRR_TEST_NFC_EMU
+/* QEMU test build: simsunxi passes its register model in the platform data */
+static int ctrr_pio_map(struct device *parent, struct nand_chip *chip,
+			u32 *cs, u32 *rb)
+{
+	const struct simsunxi_nfc *emu = dev_get_platdata(parent);
+
+	if (!emu)
+		return ctrr_pio_refuse("no emulated controller");
+	ctrr.pio_ops = emu->ops;
+	ctrr.pio_ctx = emu->ctx;
+	*cs = emu->cs;
+	*rb = emu->rb;
+	return 0;
+}
+
+static void ctrr_pio_unmap(void)
+{
+}
+#else
+/*
+ * Map the controller's registers a second time (sunxi_nand keeps its own
+ * mapping private) and find the chip select and R/B line of the chip in
+ * the device tree, as sunxi_nand_chip_init() does.
+ */
+static int ctrr_pio_map(struct device *parent, struct nand_chip *chip,
+			u32 *cs, u32 *rb)
+{
+	struct device_node *np = nand_get_flash_node(chip);
+	struct resource *res;
+
+	if (!np || of_property_read_u32_index(np, "reg", 0, cs))
+		return ctrr_pio_refuse("no chip select in the device tree");
+	if (of_property_read_u32_index(np, "allwinner,rb", 0, rb) || *rb > 1)
+		return ctrr_pio_refuse("no R/B line (allwinner,rb) in the device tree");
+	if (!dev_is_platform(parent))
+		return ctrr_pio_refuse("controller is not a platform device");
+	res = platform_get_resource(to_platform_device(parent), IORESOURCE_MEM, 0);
+	if (!res || resource_size(res) < CTRR_NFC_MAP_SIZE)
+		return ctrr_pio_refuse("no register window");
+	ctrr.mmio.base = ioremap(res->start, CTRR_NFC_MAP_SIZE);
+	if (!ctrr.mmio.base)
+		return ctrr_pio_refuse("cannot map the registers");
+	ctrr.pio_ops = &ctrr_mmio_ops;
+	ctrr.pio_ctx = &ctrr.mmio;
+	return 0;
+}
+
+static void ctrr_pio_unmap(void)
+{
+	if (ctrr.mmio.base)
+		iounmap(ctrr.mmio.base);
+	ctrr.mmio.base = NULL;
+}
+#endif
+
+/*
+ * Make the polled path usable. Called after a successful probe with the
+ * chip claimed: the controller registers still hold sunxi_nand's set-up for
+ * this chip (sunxi_nfc_select_chip() ran for every operation of the probe),
+ * and nothing else can use the controller now. They are checked against
+ * the device tree before they are trusted.
+ */
+static void ctrr_pio_attach(struct mtd_info *master, struct nand_chip *chip)
+{
+	struct ctrr_pio_cfg *cfg = &ctrr.pio_cfg;
+	u32 cs = 0, rb = 0;
+
+	if (ctrr_pio_map(master->dev.parent, chip, &cs, &rb))
+		goto off;
+	cfg->ctl = ctrr.pio_ops->rd32(ctrr.pio_ctx, CTRR_NFC_CTL);
+	cfg->timing_ctl = ctrr.pio_ops->rd32(ctrr.pio_ctx, CTRR_NFC_TIMING_CTL);
+	cfg->timing_cfg = ctrr.pio_ops->rd32(ctrr.pio_ctx, CTRR_NFC_TIMING_CFG);
+	cfg->rb = rb;
+	if (ctrr_pio_check_cfg(cfg, cs)) {
+		ctrr_pio_refuse("controller CTL %08x does not select CE%u with R/B %u",
+				cfg->ctl, cs, rb);
+		ctrr_pio_unmap();
+		goto off;
+	}
+	atomic_set(&ctrr.emerg_busy, 0);
+	ctrr.pio_reason[0] = 0;
+	WRITE_ONCE(ctrr.pio_ok, true);
+	pr_info("emergency restore ready: NFC CTL %08x, CE%u, R/B %u\n",
+		cfg->ctl, cs, rb);
+	return;
+off:
+	pr_warn("emergency restore unavailable: %s. A restart or panic inside a retry sequence can leave the chip at a retry level (SPEC 5.3)\n",
+		ctrr.pio_reason);
+}
+
+/* Called before the reference to the device is dropped */
+static void ctrr_pio_detach(void)
+{
+	if (!READ_ONCE(ctrr.pio_ok))
+		return;
+	WRITE_ONCE(ctrr.pio_ok, false);
+	ctrr_pio_refuse("not bound");
+	synchronize_rcu();	/* a restart handler or panic notifier still running */
+	ctrr_pio_unmap();
+}
+
+static void ctrr_log_emergency(const char *why, const struct ctrr_emerg_report *r)
+{
+	char lv[12];
+
+	if (r->level < 0)
+		strscpy(lv, "unknown", sizeof(lv));
+	else
+		snprintf(lv, sizeof(lv), "%d", r->level);
+	if (r->ret) {
+		pr_emerg("%s: chip at level %s; writing level 0 FAILED at \"%s\" (%d) after %u us%s%s%s%s. Power-cycle the board: a warm reset keeps the level\n",
+			 why, lv, r->failed ? r->failed : "?", r->ret, r->spent_us,
+			 r->nfc_busy ? ", controller was busy" : "",
+			 r->nfc_reset ? ", controller reset" : "",
+			 r->chip_busy ? ", chip was busy" : "",
+			 r->chip_stuck ? ", chip stayed busy" : "");
+		return;
+	}
+	pr_emerg("%s: chip was at level %s; level 0 written in %u us%s%s%s%s; read back %*ph (%s)\n",
+		 why, lv, r->spent_us,
+		 r->nfc_busy ? ", controller was busy" : "",
+		 r->nfc_reset ? ", controller reset" : "",
+		 r->chip_busy ? ", chip was busy" : "",
+		 r->chip_stuck ? ", chip stayed busy, reset anyway" : "",
+		 HYNIX_RR_REGS, r->regs,
+		 r->readback_ret ? "read-back failed" :
+		 r->readback_ok ? "level 0" : "NOT level 0");
+}
+
+/*
+ * The emergency restore. Runs on a CPU that has stopped the others (or, from
+ * debugfs, with the chip claimed): no lock, nothing that sleeps; every wait
+ * is bounded by CTRR_PIO_BUDGET_US. Does nothing when the chip is known to
+ * be at level 0. A failed attempt is not repeated, so a restart after a
+ * panic waits at most once.
+ */
+static void ctrr_emergency(const char *why)
+{
+	struct ctrr_pio pio;
+	int level, ret;
+
+	smp_mb();	/* see the latest ctrr.hw of a stopped CPU */
+	if (!READ_ONCE(ctrr.pio_ok))
+		return;
+	level = READ_ONCE(ctrr.hw);
+	if (!level) {
+		pr_info("%s: chip at level 0, nothing to restore\n", why);
+		return;
+	}
+	if (atomic_xchg(&ctrr.emerg_busy, 1))
+		return;
+	ctrr_pio_init(&pio, ctrr.pio_ops, ctrr.pio_ctx, &ctrr.pio_cfg,
+		      CTRR_PIO_BUDGET_US);
+	ret = ctrr_emergency_restore(&pio, &ctrr.table, level, &ctrr.emerg);
+	ctrr.emerg_why = why;
+	if (!ret) {
+		ctrr_hw_note(0);
+		atomic_set(&ctrr.emerg_busy, 0);
+	}
+	ctrr_log_emergency(why, &ctrr.emerg);
+}
+
+/*
+ * Restart handlers run last in machine_restart(), after the reboot
+ * notifiers (if any ran), with interrupts off and the other CPUs stopped:
+ * reboot, reboot -f, emergency_restart() (sysrq-b, panic with panic=N).
+ * Priority 255 runs this before every handler that resets the SoC
+ * (sunxi-wdt 128, PSCI 129); NOTIFY_DONE lets them run.
+ */
+static int ctrr_restart(struct notifier_block *nb, unsigned long mode,
+			void *cmd)
+{
+	ctrr_emergency("restart");
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ctrr_restart_nb = {
+	.notifier_call = ctrr_restart,
+	.priority = 255,
+};
+
+/*
+ * panic() calls its notifiers after stopping the other CPUs, also when it
+ * will not restart (panic=0): then only the hardware watchdog resets the
+ * board, and no restart handler runs.
+ */
+static int ctrr_panic(struct notifier_block *nb, unsigned long action,
+		      void *data)
+{
+	ctrr_emergency("panic");
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block ctrr_panic_nb = {
+	.notifier_call = ctrr_panic,
+	.priority = 255,
+};
 
 /* --- binding ---------------------------------------------------------------- */
 
@@ -531,6 +829,7 @@ static int ctrr_probe_chip(struct nand_chip *chip)
 	}
 
 	hynix_rr_state_init(&ctrr.rr);
+	ctrr_hw_note(0);
 	if (!probe_only)
 		ctrr_install(chip);
 	return 0;
@@ -581,6 +880,8 @@ static void ctrr_bind(struct mtd_info *mtd)
 	ctrr.mtd = mtd;
 	WRITE_ONCE(ctrr.chip, chip);
 	ret = ctrr_probe_chip(chip);
+	if (!ret)
+		ctrr_pio_attach(master, chip);
 	ctrr_release_chip(chip);
 	if (ret) {
 		WRITE_ONCE(ctrr.chip, NULL);
@@ -639,6 +940,7 @@ static void ctrr_unbind(bool keep_ref, enum ctrr_mode new_mode)
 	/* uninstalled: nothing can queue the work any more */
 	cancel_delayed_work_sync(&ctrr.restore_work);
 	if (!keep_ref && chip) {
+		ctrr_pio_detach();
 		WRITE_ONCE(ctrr.chip, NULL);
 		__put_mtd_device(ctrr.mtd);
 		ctrr.mtd = NULL;
@@ -670,7 +972,8 @@ static struct mtd_notifier ctrr_notifier = {
  * Reboot, halt, power-off and kexec: write level 0 and uninstall, so that
  * the boot ROM, SPL and U-Boot read with default thresholds. Priority 1 runs
  * this before the MTD core's own notifier suspends the chip. Not called by
- * emergency_restart() or on panic (SPEC §5.3).
+ * emergency_restart() or on panic: the restart handler and the panic
+ * notifier cover those (SPEC §5.3).
  */
 static int ctrr_reboot(struct notifier_block *nb, unsigned long action,
 		       void *data)
@@ -717,6 +1020,24 @@ static int state_show(struct seq_file *s, void *unused)
 			   HYNIX_RR_REGS, ctrr.regs_after);
 	if (ctrr.chip)
 		seq_printf(s, "level       %d\n", READ_ONCE(ctrr.rr.level));
+	if (READ_ONCE(ctrr.pio_ok))
+		seq_printf(s, "emergency   ready (NFC CTL %08x, R/B %u), tracked level %d\n",
+			   ctrr.pio_cfg.ctl, ctrr.pio_cfg.rb, READ_ONCE(ctrr.hw));
+	else
+		seq_printf(s, "emergency   unavailable: %s\n", ctrr.pio_reason);
+	if (ctrr.emerg_why) {
+		const struct ctrr_emerg_report *r = &ctrr.emerg;
+
+		seq_printf(s, "last        %s: level %d, result %d%s%s, %u us, flags%s%s%s%s, read-back %d %*ph%s\n",
+			   ctrr.emerg_why, r->level, r->ret,
+			   r->failed ? " at " : "", r->failed ? r->failed : "",
+			   r->spent_us, r->nfc_busy ? " nfc-busy" : "",
+			   r->nfc_reset ? " nfc-reset" : "",
+			   r->chip_busy ? " chip-busy" : "",
+			   r->chip_stuck ? " chip-stuck" : "",
+			   r->readback_ret, HYNIX_RR_REGS, r->regs,
+			   r->readback_ok ? " (level 0)" : "");
+	}
 	mutex_unlock(&ctrr.lock);
 	return 0;
 }
@@ -814,6 +1135,60 @@ static const struct file_operations force_level_fops = {
 	.llseek = noop_llseek,
 };
 
+/*
+ * probe_only bench aid (BENCH-TEST.md step 8): run the emergency restore of
+ * SPEC §5.3, the code a restart or a panic runs, now, with the chip claimed
+ * (so that nothing else uses the controller). Use after force_level.
+ */
+static ssize_t emergency_restore_write(struct file *f, const char __user *ubuf,
+				       size_t len, loff_t *ppos)
+{
+	struct nand_chip *chip;
+	bool go;
+	int ret;
+
+	ret = kstrtobool_from_user(ubuf, len, &go);
+	if (ret)
+		return ret;
+	if (!go)
+		return len;
+
+	mutex_lock(&ctrr.lock);
+	chip = ctrr.chip;
+	if (ctrr.mode != CTRR_PROBED || !chip) {
+		ret = -EPERM;	/* only with probe_only=1 */
+		goto out;
+	}
+	if (!READ_ONCE(ctrr.pio_ok)) {
+		ret = -ENODEV;
+		goto out;
+	}
+	ret = ctrr_claim_chip(chip, false);
+	if (ret)
+		goto out;
+	ctrr.emerg_why = NULL;
+	ctrr_emergency("debugfs");
+	if (ctrr.emerg_why) {
+		ret = ctrr.emerg.ret;
+		/* the module's record follows the chip */
+		hynix_rr_note_set(&ctrr.rr, 0, !ret, HYNIX_RR_BY_MODULE);
+		ctrr_hw_note(ctrr.rr.level);
+	} else if (READ_ONCE(ctrr.hw)) {
+		ret = -EBUSY;	/* an earlier emergency restore failed */
+	}
+	ctrr_release_chip(chip);
+out:
+	mutex_unlock(&ctrr.lock);
+	return ret ? ret : len;
+}
+
+static const struct file_operations emergency_restore_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = emergency_restore_write,
+	.llseek = noop_llseek,
+};
+
 /* readback=1: read the eight registers now with 37h */
 static int regs_show(struct seq_file *s, void *unused)
 {
@@ -857,9 +1232,12 @@ static void ctrr_debugfs_init(void)
 	ctrr.raw_blob.data = ctrr.raw;
 	ctrr.raw_blob.size = HYNIX_RR_RAW_BYTES;
 	debugfs_create_blob("otp_raw", 0400, ctrr.dbg, &ctrr.raw_blob);
-	if (probe_only)
+	if (probe_only) {
 		debugfs_create_file("force_level", 0200, ctrr.dbg, NULL,
 				    &force_level_fops);
+		debugfs_create_file("emergency_restore", 0200, ctrr.dbg, NULL,
+				    &emergency_restore_fops);
+	}
 	if (readback)
 		debugfs_create_file("regs", 0400, ctrr.dbg, NULL, &regs_fops);
 }
@@ -877,11 +1255,12 @@ static int __init ctrr_init(void)
 	ctrr_debugfs_init();
 
 	ret = register_reboot_notifier(&ctrr_reboot_nb);
-	if (ret) {
-		debugfs_remove_recursive(ctrr.dbg);
-		kfree(ctrr.raw);
-		return ret;
-	}
+	if (ret)
+		goto err_dbg;
+	ret = register_restart_handler(&ctrr_restart_nb);
+	if (ret)
+		goto err_reboot;
+	atomic_notifier_chain_register(&panic_notifier_list, &ctrr_panic_nb);
 	/* calls ctrr_mtd_add() for every existing device, then for new ones */
 	register_mtd_user(&ctrr_notifier);
 
@@ -891,11 +1270,21 @@ static int __init ctrr_init(void)
 			mtd_sel && mtd_sel[0] ? mtd_sel : "auto");
 	mutex_unlock(&ctrr.lock);
 	return 0;
+
+err_reboot:
+	unregister_reboot_notifier(&ctrr_reboot_nb);
+err_dbg:
+	debugfs_remove_recursive(ctrr.dbg);
+	kfree(ctrr.raw);
+	return ret;
 }
 
 static void __exit ctrr_exit(void)
 {
 	debugfs_remove_recursive(ctrr.dbg);	/* no handler runs after this */
+	/* atomic chains: these wait for a running restart/panic call */
+	atomic_notifier_chain_unregister(&panic_notifier_list, &ctrr_panic_nb);
+	unregister_restart_handler(&ctrr_restart_nb);
 	unregister_reboot_notifier(&ctrr_reboot_nb);
 	/* calls ctrr_mtd_remove() for every device, so also for ours */
 	unregister_mtd_user(&ctrr_notifier);

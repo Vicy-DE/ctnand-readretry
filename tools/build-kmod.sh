@@ -33,7 +33,7 @@ build() { # tag kdir ref extra...
 	log=$BUILD_ROOT/$tag.log
 	rm -rf "$dst"
 	mkdir -p "$dst"
-	cp "$SRC"/{Kbuild,ctnand_rr_main.c,hynix_rr.c,hynix_rr.h} "$dst/"
+	cp "$SRC"/{Kbuild,ctnand_rr_main.c,hynix_rr.c,hynix_rr.h,ctrr_pio.c,ctrr_pio.h} "$dst/"
 	touch "$BUILD_ROOT/.stamp-$tag"
 	echo "== $tag: $kdir $*"
 	if ! make -C "$kdir" M="$dst" ARCH=arm CROSS_COMPILE="$CROSS_COMPILE" \

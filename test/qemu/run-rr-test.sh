@@ -50,7 +50,7 @@ kbuild() { # dir
 	fi
 }
 
-cp "$RRDIR"/{Kbuild,ctnand_rr_main.c,hynix_rr.c,hynix_rr.h} "$WORK/rr/"
+cp "$RRDIR"/{Kbuild,ctnand_rr_main.c,hynix_rr.c,hynix_rr.h,ctrr_pio.c,ctrr_pio.h} "$WORK/rr/"
 cp "$HERE"/simsunxi/{Kbuild,simsunxi_main.c} "$RRDIR"/test/hynix_model.[ch] "$RRDIR"/test/sunxi_nfc_model.[ch] \
 	"$RRDIR"/hynix_rr.[ch] "$WORK/sim/"
 kbuild "$WORK/rr"

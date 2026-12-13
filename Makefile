@@ -27,16 +27,19 @@ KMAKE = $(MAKE) -C $(KDIR) M=$(CURDIR) ARCH=$(ARCH) CROSS_COMPILE=$(CROSS_COMPIL
 
 CORE	:= hynix_rr.c
 MODEL	:= test/hynix_model.c
+# the emergency restore on a register model of the sunxi NFC
+PIO	:= ctrr_pio.c test/nfc_emu.c test/sunxi_nfc_model.c
 # the U-Boot glue of P6 on shim headers, transcribed U-Boot paths and the
 # sunxi NFC model
 UBOOT	:= uboot/nand_hynix_rr.c test/uboot_env.c test/sunxi_nfc_model.c
-HEADERS	:= hynix_rr.h $(wildcard test/*.h test/uboot_shim/*.h \
+HEADERS	:= hynix_rr.h ctrr_pio.h $(wildcard test/*.h test/uboot_shim/*.h \
 	   test/uboot_shim/linux/*.h test/uboot_shim/linux/mtd/*.h)
 
 CORE_TESTS	:= test_otp_parse test_retry_model
 UBOOT_TESTS	:= test_uboot_glue test_wire_trace
+PIO_TESTS	:= test_emergency
 TOOLS		:= print_sequences
-PROGS		:= $(addprefix $(USER_DIR)/,$(CORE_TESTS) $(UBOOT_TESTS) $(TOOLS))
+PROGS		:= $(addprefix $(USER_DIR)/,$(CORE_TESTS) $(UBOOT_TESTS) $(PIO_TESTS) $(TOOLS))
 
 USER_CC = $(HOSTCC) $(USER_CFLAGS) -I$(CURDIR) -I$(CURDIR)/test
 
@@ -56,6 +59,9 @@ $(addprefix $(USER_DIR)/,$(CORE_TESTS)): $(USER_DIR)/%: test/%.c $(CORE) $(MODEL
 $(addprefix $(USER_DIR)/,$(UBOOT_TESTS)): $(USER_DIR)/%: test/%.c $(CORE) $(MODEL) $(UBOOT) $(HEADERS) | $(USER_DIR)
 	$(USER_CC) -I$(CURDIR)/test/uboot_shim $< $(CORE) $(MODEL) $(UBOOT) -o $@
 
+$(addprefix $(USER_DIR)/,$(PIO_TESTS)): $(USER_DIR)/%: test/%.c $(CORE) $(MODEL) $(PIO) $(HEADERS) | $(USER_DIR)
+	$(USER_CC) $< $(CORE) $(MODEL) $(PIO) -o $@
+
 $(USER_DIR)/print_sequences: tools/print_sequences.c $(CORE) $(HEADERS) | $(USER_DIR)
 	$(USER_CC) $< $(CORE) -o $@
 
@@ -67,6 +73,7 @@ check: user
 	$(USER_DIR)/test_otp_parse
 	$(USER_DIR)/test_retry_model
 	$(USER_DIR)/test_uboot_glue
+	$(USER_DIR)/test_emergency
 	$(USER_DIR)/test_wire_trace >$(USER_DIR)/wire_trace.txt
 	@if cmp -s test/wire_trace.golden $(USER_DIR)/wire_trace.txt; then \
 		echo "test_wire_trace: $$(grep -c '^==' test/wire_trace.golden) scenarios," \
