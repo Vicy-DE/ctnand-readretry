@@ -196,7 +196,35 @@ sim_clean "norb"
 rr_unload
 sim_unload
 
-section "6. reboot notifier (probe_only, chip left at level 6)"
+section "6. boot0 area: no read-retry (SPEC 5.4)"
+sim_load
+rr_load
+eq "mode" "$(mode)" enabled
+has "state shows the boot area" "$(cat $RR/state)" "boot_area   4 blocks, 1024 pages not retried"
+s0=$(stat sequences)
+dd if=/dev/mtd0 bs=8192 skip=1023 count=1 of=/dev/null 2>/dev/null
+eq "page 1023 (spl) fails at level 0: no sequence" "$(stat sequences)" "$s0"
+eq "page 1023: counted as a boot area skip" "$(stat boot_area_skips)" 1
+eq "page 1023: chip still at level 0" "$(sim level)" 0
+has "page 1023: notice in the log" "$(dmesg | grep 'boot0 area')" "page 1023"
+dd if=/dev/mtd0 bs=1024 skip=$((1023 * 8)) count=1 of=/dev/null 2>/dev/null
+eq "subpage of 1023: no sequence" "$(stat sequences)" "$s0"
+eq "subpage of 1023: second skip" "$(stat boot_area_skips)" 2
+dd if=/dev/mtd1 bs=8192 skip=0 count=1 of=/dev/null 2>/dev/null
+eq "page 1024 (uboot) recovered at level 3" "$(rec_at 3)" 1
+eq "page 1024: one sequence" "$(stat sequences)" $((s0 + 1))
+eq "page 1024: back at level 0" "$(sim level)" 0
+rr_unload
+rr_load boot_blocks=0
+has "boot_blocks=0" "$(cat $RR/state)" "boot_area   0 blocks, 0 pages not retried"
+dd if=/dev/mtd0 bs=8192 skip=1023 count=1 of=/dev/null 2>/dev/null
+eq "boot_blocks=0: page 1023 recovered at level 3" "$(rec_at 3)" 1
+eq "boot_blocks=0: no skip" "$(stat boot_area_skips)" 0
+sim_clean "boot area"
+rr_unload
+sim_unload
+
+section "7. reboot notifier (probe_only, chip left at level 6)"
 sim_load
 rr_load probe_only=1
 echo 6 >$RR/force_level

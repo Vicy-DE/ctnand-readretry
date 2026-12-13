@@ -68,13 +68,17 @@ MODULE_PARM_DESC(trapdemo, "at load, send [ADDR CCh, DOUT 4Dh, CMD 16h] as ONE o
  * partition starts at page 2048):
  *   4096 decodes only at level 3, 4097 only at 7, 4098 never,
  *   4099 decodes at levels 2+, but the read at level 1 returns -EIO once,
- *   4100 decodes at levels 1+ (subpage reads use the same rule).
+ *   4100 decodes at levels 1+ (subpage reads use the same rule),
+ *   1023 (last page of spl, the boot0 area) and 1024 (first page of uboot)
+ *   decode only at level 3.
  */
 #define PAGE_L3		4096
 #define PAGE_L7		4097
 #define PAGE_NEVER	4098
 #define PAGE_IOERR	4099
 #define PAGE_L1		4100
+#define PAGE_BOOT_LAST	1023
+#define PAGE_AFTER_BOOT	1024
 
 struct sim {
 	struct nand_controller ctrl;
@@ -96,6 +100,8 @@ static u8 page_mask(struct sim *s, int page)
 {
 	switch (page) {
 	case PAGE_L3:
+	case PAGE_BOOT_LAST:
+	case PAGE_AFTER_BOOT:
 		return 0x08;
 	case PAGE_L7:
 		return 0x80;

@@ -28,7 +28,8 @@
  * chip->lock -> chip->controller->lock. The last two are taken like
  * nand_get_device() does. setup_read_retry() and the ECC read wrappers are
  * called by the core with both chip locks held; the level and the counters
- * in ctrr.rr and ctrr.hw are only changed under chip->lock. The restart handler and the panic notifier take no lock.
+ * in ctrr.rr, ctrr.hw and chip->read_retries are only changed under
+ * chip->lock. The restart handler and the panic notifier take no lock.
  *
  * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
  */
@@ -75,6 +76,10 @@ static bool readback;
 module_param(readback, bool, 0444);
 MODULE_PARM_DESC(readback, "1 = also read the registers back with 37h (diagnostic, SPEC section 7)");
 
+static unsigned int boot_blocks = 4;
+module_param(boot_blocks, uint, 0444);
+MODULE_PARM_DESC(boot_blocks, "the first N erase blocks hold boot0-format data (the boot ROM's SPL area): ECC reads there are not retried (default 4 = partition spl of the ctnand layout; 0 = retry everywhere; SPEC section 5.4)");
+
 enum ctrr_mode {
 	CTRR_UNBOUND,	/* no matching chip seen yet */
 	CTRR_REFUSED,	/* chip seen, a check failed; nothing installed */
@@ -117,6 +122,8 @@ static struct ctrr {
 
 	ctrr_read_page_t orig_read_page;
 	ctrr_read_subpage_t orig_read_subpage;
+	unsigned int boot_pages;	/* pages below are not retried (SPEC §5.4) */
+	unsigned long boot_skips;	/* under chip->lock */
 
 	struct delayed_work restore_work;
 	struct dentry *dbg;
@@ -324,13 +331,28 @@ static int ctrr_setup_read_retry(struct nand_chip *chip, int level)
 }
 
 /*
+ * SPEC §5.4: no read-retry in the boot0 area. nand_do_read_ops() retries a
+ * page while retry_mode + 1 < chip->read_retries and reads that field
+ * after this read returns, with the chip still claimed. A page of the boot0
+ * area gets 1: an ECC failure there ends exactly as without read-retry
+ * (the page counts as failed, the next page is read, -EBADMSG at the end).
+ */
+static bool ctrr_limit_retry(struct nand_chip *chip, int page)
+{
+	bool boot = (unsigned int)page < ctrr.boot_pages;
+
+	chip->read_retries = boot ? 1 : HYNIX_RR_LEVELS;
+	return boot;
+}
+
+/*
  * Observation only: report each ECC read to the accounting, so that the
  * outcome of the last level (recovered or exhausted) and core aborts that
  * leave the chip at a retry level are known. Data and return value pass
  * through unchanged.
  */
 static void ctrr_note_read(struct nand_chip *chip, int ret,
-			   unsigned int failed_before)
+			   unsigned int failed_before, int page, bool boot)
 {
 	enum hynix_rr_read_result r;
 
@@ -343,15 +365,21 @@ static void ctrr_note_read(struct nand_chip *chip, int ret,
 	hynix_rr_note_read(&ctrr.rr, r);
 	if (r == HYNIX_RR_READ_IO_ERR && ctrr.rr.stale)
 		ctrr_queue_restore(0);
+	if (boot && r == HYNIX_RR_READ_ECC_FAIL) {
+		ctrr.boot_skips++;
+		pr_notice_once("ECC read of page %d in the boot0 area failed, not retried (boot0 format, SPEC 5.4)\n",
+			       page);
+	}
 }
 
 static int ctrr_read_page(struct nand_chip *chip, u8 *buf, int oob_required,
 			  int page)
 {
 	unsigned int failed = nand_to_mtd(chip)->ecc_stats.failed;
+	bool boot = ctrr_limit_retry(chip, page);
 	int ret = ctrr.orig_read_page(chip, buf, oob_required, page);
 
-	ctrr_note_read(chip, ret, failed);
+	ctrr_note_read(chip, ret, failed, page, boot);
 	return ret;
 }
 
@@ -359,15 +387,20 @@ static int ctrr_read_subpage(struct nand_chip *chip, u32 offs, u32 len,
 			     u8 *buf, int page)
 {
 	unsigned int failed = nand_to_mtd(chip)->ecc_stats.failed;
+	bool boot = ctrr_limit_retry(chip, page);
 	int ret = ctrr.orig_read_subpage(chip, offs, len, buf, page);
 
-	ctrr_note_read(chip, ret, failed);
+	ctrr_note_read(chip, ret, failed, page, boot);
 	return ret;
 }
 
 /* call with the chip claimed */
 static void ctrr_install(struct nand_chip *chip)
 {
+	u64 pages = (u64)boot_blocks << (chip->phys_erase_shift - chip->page_shift);
+
+	ctrr.boot_pages = min_t(u64, pages, (u64)chip->pagemask + 1);
+	ctrr.boot_skips = 0;
 	hynix_rr_state_init(&ctrr.rr);
 	ctrr.orig_read_page = chip->ecc.read_page;
 	ctrr.orig_read_subpage = chip->ecc.read_subpage;
@@ -1020,6 +1053,8 @@ static int state_show(struct seq_file *s, void *unused)
 			   HYNIX_RR_REGS, ctrr.regs_after);
 	if (ctrr.chip)
 		seq_printf(s, "level       %d\n", READ_ONCE(ctrr.rr.level));
+	seq_printf(s, "boot_area   %u blocks, %u pages not retried\n", boot_blocks,
+		   ctrr.boot_pages);
 	if (READ_ONCE(ctrr.pio_ok))
 		seq_printf(s, "emergency   ready (NFC CTL %08x, R/B %u), tracked level %d\n",
 			   ctrr.pio_cfg.ctl, ctrr.pio_cfg.rb, READ_ONCE(ctrr.hw));
@@ -1063,6 +1098,7 @@ DEFINE_SHOW_ATTRIBUTE(table);
 static int stats_show(struct seq_file *s, void *unused)
 {
 	struct hynix_rr_stats st = { };
+	unsigned long boot_skips = 0;
 	int level = 0, l;
 
 	mutex_lock(&ctrr.lock);
@@ -1070,6 +1106,7 @@ static int stats_show(struct seq_file *s, void *unused)
 		mutex_lock(&ctrr.chip->lock);	/* consistent snapshot */
 		st = ctrr.rr.st;
 		level = ctrr.rr.level;
+		boot_skips = ctrr.boot_skips;
 		mutex_unlock(&ctrr.chip->lock);
 	}
 	mutex_unlock(&ctrr.lock);
@@ -1090,6 +1127,7 @@ static int stats_show(struct seq_file *s, void *unused)
 	seq_printf(s, "stale_reads     %lu\n", st.stale_reads);
 	seq_printf(s, "stale_restores  %lu\n", st.stale_restores);
 	seq_printf(s, "out_of_order    %lu\n", st.out_of_order);
+	seq_printf(s, "boot_area_skips %lu\n", boot_skips);
 	return 0;
 }
 DEFINE_SHOW_ATTRIBUTE(stats);
