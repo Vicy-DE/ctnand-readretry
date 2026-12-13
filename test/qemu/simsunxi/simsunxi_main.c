@@ -105,8 +105,8 @@ MODULE_PARM_DESC(trapdemo, "at load, send [ADDR CCh, DOUT 4Dh, CMD 16h] as ONE o
 /* register model of the controller, for the polled path only */
 struct sim_nfc {
 	u32 ctl, st, inten, timing_ctl, timing_cfg, addr_low, addr_high;
-	u32 cnt, ecc_ctl;
-	u8 ram0;
+	u32 rcmd, cnt, ecc_ctl;
+	u8 ram0[CTRR_PIO_MAX_DIN];
 	u32 reset_polls;	/* CTL reads until a reset ends */
 	bool cmd_hangs;		/* the running command never completes */
 	/* faults, set through debugfs */
@@ -386,7 +386,8 @@ static u32 nfc_rd32(void *ctx, unsigned int off)
 static void nfc_cmd(struct sim *s, struct sim_nfc *n, u32 cmd)
 {
 	u32 addrs[2] = { n->addr_low, n->addr_high };
-	u8 in = 0;
+	u8 in[CTRR_PIO_MAX_DIN] = { 0 };
+	u32 cnt = (cmd & CTRR_NFC_DATA_TRANS) ? n->cnt : 0;
 
 	if (n->stuck || n->reset_polls || n->busy_polls || n->cmd_hangs)
 		nfc_violation(n, "command while the controller is busy");
@@ -398,13 +399,16 @@ static void nfc_cmd(struct sim *s, struct sim_nfc *n, u32 cmd)
 		nfc_violation(n, "command with other timings than the driver's");
 	if (n->inten)
 		nfc_violation(n, "command with interrupts on");
-	if ((cmd & CTRR_NFC_DATA_TRANS) && n->cnt != 1)
-		nfc_violation(n, "transfer of more than one byte");
+	if ((cmd & CTRR_NFC_DATA_TRANS) &&
+	    (!cnt || cnt > ((cmd & CTRR_NFC_ACCESS_DIR) ? 1u : CTRR_PIO_MAX_DIN)))
+		nfc_violation(n, "transfer of an unexpected length");
+	if ((cmd & CTRR_NFC_SEND_CMD2) && n->rcmd != HYNIX_RR_CMD_READSTART)
+		nfc_violation(n, "second command is not 30h");
 	n->cmds++;
-	snfc_run(s->model, cmd, 0, addrs, (cmd & CTRR_NFC_DATA_TRANS) ? 1 : 0,
-		 &n->ram0, &in);
+	cnt = min_t(u32, cnt, CTRR_PIO_MAX_DIN);
+	snfc_run(s->model, cmd, n->rcmd, addrs, cnt, n->ram0, in);
 	if ((cmd & CTRR_NFC_DATA_TRANS) && !(cmd & CTRR_NFC_ACCESS_DIR))
-		n->ram0 = in;
+		memcpy(n->ram0, in, cnt);
 	if ((cmd & CTRR_NFC_WAIT_FLAG) && (n->rb_stuck || n->rb_busy_polls))
 		n->cmd_hangs = true;	/* the controller waits for R/B */
 	else
@@ -446,6 +450,9 @@ static void nfc_wr32(void *ctx, unsigned int off, u32 val)
 	case CTRR_NFC_ADDR_HIGH:
 		n->addr_high = val;
 		break;
+	case CTRR_NFC_RCMD_SET:
+		n->rcmd = val;
+		break;
 	case CTRR_NFC_CNT:
 		n->cnt = val;
 		break;
@@ -466,9 +473,11 @@ static u8 nfc_rd8(void *ctx, unsigned int off)
 
 	if (!n)
 		return 0;
-	if (off != CTRR_NFC_RAM0)
+	if (off < CTRR_NFC_RAM0 || off >= CTRR_NFC_RAM0 + CTRR_PIO_MAX_DIN) {
 		nfc_violation(n, "byte read outside RAM0");
-	return n->ram0;
+		return 0;
+	}
+	return n->ram0[off - CTRR_NFC_RAM0];
 }
 
 static void nfc_wr8(void *ctx, unsigned int off, u8 val)
@@ -479,7 +488,7 @@ static void nfc_wr8(void *ctx, unsigned int off, u8 val)
 		return;
 	if (off != CTRR_NFC_RAM0)
 		nfc_violation(n, "byte write outside RAM0");
-	n->ram0 = val;
+	n->ram0[0] = val;
 }
 
 static void nfc_delay_us(void *ctx, unsigned int us)

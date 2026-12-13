@@ -5,9 +5,10 @@
  *
  * Registers: CTL (reset bit clears after reset_us), ST (CMD_INT_FLAG set
  * when a command completes; FIFO/STA busy; R/B pin state; flags cleared by
- * writing 1), INT, TIMING_CTL/CFG, ADDR_LOW/HIGH, CNT, ECC_CTL, CMD and
- * RAM0. A CMD write runs the command word through snfc_run() into the
- * Hynix bus model, as simsunxi does in the QEMU test.
+ * writing 1), INT, TIMING_CTL/CFG, ADDR_LOW/HIGH, RCMD_SET, CNT, ECC_CTL,
+ * CMD and the first bytes of RAM0. A CMD write runs the command word
+ * through snfc_run() into the Hynix bus model, as simsunxi does in the
+ * QEMU test.
  *
  * Time: every register access takes 1 us, udelay(n) n us; the busy windows
  * below are measured on this clock. Every access the code makes is checked
@@ -25,8 +26,8 @@ struct nfc_emu {
 
 	/* registers */
 	u32 ctl, st, inten, timing_ctl, timing_cfg, addr_low, addr_high;
-	u32 cnt, ecc_ctl;
-	u8 ram0;
+	u32 rcmd, cnt, ecc_ctl;
+	u8 ram0[CTRR_PIO_MAX_DIN];
 
 	/* what the controller must hold when a command is written */
 	u32 want_ctl;			/* EN, CE, R/B select as the driver set them */

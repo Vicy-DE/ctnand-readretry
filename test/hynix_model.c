@@ -47,6 +47,7 @@ void hm_init(struct hm_chip *c, const u8 *otp, const u8 *power_on)
 	memcpy(c->power_on, power_on, sizeof(c->power_on));
 	for (i = 0; i < HYNIX_RR_REGS; i++)
 		c->reg[hynix_rr_reg_addr[i]] = power_on[i];
+	memcpy(c->applied, c->reg, sizeof(c->applied));
 	c->st = HM_IDLE;
 }
 
@@ -141,6 +142,8 @@ static void do_cmd(struct hm_chip *c, u8 cmd)
 		c->row = c->addr[2] | (c->addr[3] << 8) |
 			 ((u32)c->addr[4] << 16);
 		c->data_is_otp = c->otp_mode;
+		if (!c->otp_mode)
+			memcpy(c->applied, c->reg, sizeof(c->applied));
 		if (c->otp_mode) {
 			if (c->row != HYNIX_RR_OTP_PAGE)
 				violation(c, "OTP mode, page is not 0x200",
@@ -266,7 +269,8 @@ int hm_cycle(struct hm_chip *c, const struct hynix_rr_cycle *cy, u8 *din)
 			c->after_reset = false;
 		if (c->st == HM_GETP_WANT_DIN && cy->len == 1) {
 			if (din)
-				din[0] = c->reg[c->cur_addr];
+				din[0] = c->latch_on_read ? c->applied[c->cur_addr] :
+							    c->reg[c->cur_addr];
 			c->st = HM_IDLE;
 			break;
 		}

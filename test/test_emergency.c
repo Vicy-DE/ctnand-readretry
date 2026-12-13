@@ -87,11 +87,12 @@ static void test_encode(void)
 		  .addr = 0xaf, .data = 0x00 },
 		{ .type = HYNIX_RR_OP_CMD_ADDR_DIN, .cmd = HYNIX_RR_CMD_GET_PARAM,
 		  .addr = 0xbf, .len = 1 },
+		{ .type = HYNIX_RR_OP_READ_PAGE, .page = HYNIX_RR_OTP_PAGE, .len = 2 },
+		{ .type = HYNIX_RR_OP_READ_PAGE, .page = 0x12345, .len = 1 },
 	};
 	static const struct hynix_rr_op unsupported[] = {
 		{ .type = HYNIX_RR_OP_ADDR, .addr = 0xcc },
 		{ .type = HYNIX_RR_OP_DOUT, .data = 0x4d },
-		{ .type = HYNIX_RR_OP_READ_PAGE, .page = HYNIX_RR_OTP_PAGE, .len = 2 },
 		{ .type = HYNIX_RR_OP_DIN, .len = HYNIX_RR_OTP_BYTES },
 		{ .type = 0x7f },
 	};
@@ -105,24 +106,25 @@ static void test_encode(void)
 	      CTRR_NFC_SEND_CMD1 == SNFC_SEND_CMD1 &&
 	      CTRR_NFC_WAIT_FLAG == SNFC_WAIT_FLAG &&
 	      CTRR_NFC_DATA_SWAP_METHOD == SNFC_DATA_SWAP_METHOD &&
-	      CTRR_NFC_ADR_NUM(1) == SNFC_ADR_NUM(1),
+	      CTRR_NFC_SEND_CMD2 == SNFC_SEND_CMD2 &&
+	      CTRR_NFC_ADR_NUM(1) == SNFC_ADR_NUM(1) &&
+	      CTRR_NFC_ADR_NUM(5) == SNFC_ADR_NUM(5),
 	      "NFC command bits equal sunxi_nfc_model.h");
 
 	for (i = 0; i < sizeof(ops) / sizeof(ops[0]); i++) {
 		struct hynix_rr_cycle want[HYNIX_RR_MAX_OP_CYCLES];
+		struct ctrr_nfc_cmd c;
 		struct hm_chip m;
-		u32 cmd, addr, addrs[2];
-		u8 data, in = 0;
+		u8 in[CTRR_PIO_MAX_DIN] = { 0 };
+		u32 cmd;
 		int n;
 
 		memset(&m, 0, sizeof(m));
 		m.allow_generic = true;
-		CHECK(ctrr_pio_encode(&ops[i], &cmd, &addr, &data) == 0,
-		      "op %u encodes", i);
-		addrs[0] = addr;
-		addrs[1] = 0;
-		snfc_run(&m, cmd, 0, addrs,
-			 (cmd & CTRR_NFC_DATA_TRANS) ? 1 : 0, &data, &in);
+		CHECK(ctrr_pio_encode(&ops[i], &c) == 0, "op %u encodes", i);
+		cmd = c.cmd;
+		snfc_run(&m, c.cmd, c.rcmd, c.addr,
+			 (c.cmd & CTRR_NFC_DATA_TRANS) ? c.cnt : 0, &c.data, in);
 		n = hynix_rr_op_cycles(&ops[i], want, HYNIX_RR_MAX_OP_CYCLES);
 		CHECK(n > 0 && (unsigned int)n == m.ncycles,
 		      "op %u: %u cycles on the bus, want %d", i, m.ncycles, n);
@@ -133,24 +135,24 @@ static void test_encode(void)
 			      "op %u cycle %u: %u/%02x/%u, want %u/%02x/%u", i, k,
 			      m.log[k].type, m.log[k].byte, m.log[k].len,
 			      want[k].type, want[k].byte, want[k].len);
-		CHECK(!(cmd & 0xc0000000u) && !(cmd & SNFC_SEND_CMD2),
-		      "op %u: a normal command, no CMD2", i);
+		CHECK(!(cmd & 0xc0000000u) &&
+		      !!(cmd & SNFC_SEND_CMD2) == (ops[i].type == HYNIX_RR_OP_READ_PAGE),
+		      "op %u: a normal command, CMD2 only for the read", i);
 	}
 	for (i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
-		u32 cmd, addr;
-		u8 data;
+		struct ctrr_nfc_cmd c;
 
-		CHECK(ctrr_pio_encode(&unsupported[i], &cmd, &addr, &data) ==
-		      -EOPNOTSUPP, "op type %u not sent by the polled path",
-		      unsupported[i].type);
+		CHECK(ctrr_pio_encode(&unsupported[i], &c) == -EOPNOTSUPP,
+		      "op type %u not sent by the polled path", unsupported[i].type);
 	}
-	din2.len = 2;
 	{
-		u32 cmd, addr;
-		u8 data;
+		struct hynix_rr_op rd3 = ops[6];
+		struct ctrr_nfc_cmd c;
 
-		CHECK(ctrr_pio_encode(&din2, &cmd, &addr, &data) == -EINVAL,
-		      "37h with 2 bytes refused");
+		din2.len = 2;
+		CHECK(ctrr_pio_encode(&din2, &c) == -EINVAL, "37h with 2 bytes refused");
+		rd3.len = 3;
+		CHECK(ctrr_pio_encode(&rd3, &c) == -EINVAL, "page read of 3 bytes refused");
 	}
 
 	/* bind-time check of the controller set-up */
@@ -190,13 +192,17 @@ static void test_encode(void)
 static void expect_restore_cycles(const struct bench *b, unsigned int from,
 				  const char *what)
 {
-	struct hynix_rr_op ops[HYNIX_RR_SET_LEVEL_OPS + HYNIX_RR_GET_REGS_OPS + 1];
+	struct hynix_rr_op ops[HYNIX_RR_SET_LEVEL_OPS + HYNIX_RR_GET_REGS_OPS + 2];
 	struct hynix_rr_cycle cy[HYNIX_RR_MAX_OP_CYCLES];
 	unsigned int n = 0, i, pos = from;
 	int k, nc;
 
 	ops[n++] = hynix_rr_reset_op;
 	n += hynix_rr_build_set_level(&b->t, 0, ops + n);
+	/* one page read before the read-back (row 0x200, 2 bytes) */
+	ops[n++] = (struct hynix_rr_op){ .type = HYNIX_RR_OP_READ_PAGE,
+					 .page = HYNIX_RR_OTP_PAGE,
+					 .len = HYNIX_RR_HDR_BYTES };
 	n += hynix_rr_build_get_regs(ops + n);
 	for (i = 0; i < n; i++) {
 		nc = hynix_rr_op_cycles(&ops[i], cy, HYNIX_RR_MAX_OP_CYCLES);
@@ -251,9 +257,34 @@ static void test_clean(void)
 		CHECK(!b.rep.nfc_busy && !b.rep.nfc_reset && !b.rep.chip_busy,
 		      "clean: nothing found busy");
 		CHECK(b.emu.now < 1000, "clean: fast (%llu us)", b.emu.now);
-		CHECK(b.emu.cmds == 1 + 16 + 8, "clean: 25 commands (%u)",
+		CHECK(b.emu.cmds == 1 + 16 + 1 + 8, "clean: 26 commands (%u)",
 		      b.emu.cmds);
 	}
+
+	/*
+	 * A chip that reports with 37h the values of the last array read
+	 * (board #1, BENCH-TEST.md section 7): left at level 5 after a read
+	 * at level 5, the read-back must still show level 0, because the
+	 * restore reads a page before it.
+	 */
+	bench_init(&b, 0x4f, 5);
+	b.chip.latch_on_read = true;
+	{
+		const struct hynix_rr_op rd = { .type = HYNIX_RR_OP_READ_PAGE,
+						.page = 0x1234, .len = 2 };
+		u8 two[2], regs[HYNIX_RR_REGS];
+
+		hm_exec_op(&b.chip, &rd, two);	/* the read at level 5 */
+		hynix_rr_write_level(&(struct hynix_rr_io){ model_exec, &b.chip },
+				     &b.t, 0);
+		hynix_rr_read_regs(&(struct hynix_rr_io){ model_exec, &b.chip }, regs);
+		CHECK(!memcmp(regs, b.t.val[5], HYNIX_RR_REGS),
+		      "latch model: 37h after a write without a read shows the old level");
+		hynix_rr_write_level(&(struct hynix_rr_io){ model_exec, &b.chip },
+				     &b.t, 5);
+	}
+	ret = bench_run(&b, 5, CTRR_PIO_BUDGET_US);
+	check_restored(&b, ret, "37h shows the last read's values");
 
 	/* level unknown (a write failed half-way): restored as well */
 	bench_init(&b, 0x50, 6);
@@ -316,7 +347,7 @@ static const struct fault faults[] = {
 	{ "chip busy 40 ms", f_chip40ms, true, false, true, true, CTRR_PIO_READY_US },
 	{ "R/B stuck low", f_rb_stuck, false, false, true, true, CTRR_PIO_READY_US },
 	{ "commands never complete", f_no_int, false, false, false, false, 0 },
-	{ "commands take 0.9 ms", f_slow, true, false, false, false, 25 * 900 },
+	{ "commands take 0.9 ms", f_slow, true, false, false, false, 26 * 900 },
 	{ "commands take 3 ms", f_slower, false, false, false, false, 0 },
 	{ "stuck, chip busy, slow", f_everything, true, true, true, false, CTRR_PIO_IDLE_US },
 };

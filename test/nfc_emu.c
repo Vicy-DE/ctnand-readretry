@@ -54,7 +54,8 @@ static void run_cmd(struct nfc_emu *e, u32 cmd)
 {
 	u32 addrs[2] = { e->addr_low, e->addr_high };
 	unsigned long long done;
-	u8 buf = 0;
+	u8 buf[CTRR_PIO_MAX_DIN] = { 0 };
+	u32 n = (cmd & CTRR_NFC_DATA_TRANS) ? e->cnt : 0;
 
 	if (nfc_busy(e))
 		violation(e, "command written while the controller is busy");
@@ -71,8 +72,11 @@ static void run_cmd(struct nfc_emu *e, u32 cmd)
 		violation(e, "command with NFC interrupts on");
 	if ((cmd & 0xc0000000u) || !(cmd & CTRR_NFC_SEND_CMD1))
 		violation(e, "not a plain command");
-	if ((cmd & CTRR_NFC_DATA_TRANS) && e->cnt != 1)
-		violation(e, "data transfer of more than one byte");
+	if ((cmd & CTRR_NFC_DATA_TRANS) &&
+	    (!e->cnt || e->cnt > ((cmd & CTRR_NFC_ACCESS_DIR) ? 1u : CTRR_PIO_MAX_DIN)))
+		violation(e, "data transfer of an unexpected length");
+	if ((cmd & CTRR_NFC_SEND_CMD2) && e->rcmd != HYNIX_RR_CMD_READSTART)
+		violation(e, "second command is not 30h");
 
 	e->cmds++;
 	if ((cmd & 0xff) == HYNIX_RR_CMD_RESET && !chip_ready(e)) {
@@ -81,10 +85,11 @@ static void run_cmd(struct nfc_emu *e, u32 cmd)
 		if (!e->rb_stuck)
 			e->chip_ready_at = e->now + e->abort_us;
 	}
-	snfc_run(e->chip, cmd, 0, addrs, (cmd & CTRR_NFC_DATA_TRANS) ? 1 : 0,
-		 &e->ram0, &buf);
+	if (n > CTRR_PIO_MAX_DIN)
+		n = CTRR_PIO_MAX_DIN;
+	snfc_run(e->chip, cmd, e->rcmd, addrs, n, e->ram0, buf);
 	if ((cmd & CTRR_NFC_DATA_TRANS) && !(cmd & CTRR_NFC_ACCESS_DIR))
-		e->ram0 = buf;
+		memcpy(e->ram0, buf, n);
 
 	done = e->now + e->cmd_us;
 	if (cmd & CTRR_NFC_WAIT_FLAG) {
@@ -171,6 +176,9 @@ static void emu_writel(void *ctx, unsigned int off, u32 val)
 	case CTRR_NFC_ADDR_HIGH:
 		e->addr_high = val;
 		break;
+	case CTRR_NFC_RCMD_SET:
+		e->rcmd = val;
+		break;
 	case CTRR_NFC_CNT:
 		e->cnt = val;
 		break;
@@ -191,11 +199,13 @@ static u8 emu_readb(void *ctx, unsigned int off)
 
 	e->accesses++;
 	tick(e, 1);
-	if (off != CTRR_NFC_RAM0)
+	if (off < CTRR_NFC_RAM0 || off >= CTRR_NFC_RAM0 + CTRR_PIO_MAX_DIN) {
 		violation(e, "byte read outside RAM0");
+		return 0;
+	}
 	if (e->cmd_running)
 		violation(e, "RAM0 read before the command completed");
-	return e->ram0;
+	return e->ram0[off - CTRR_NFC_RAM0];
 }
 
 static void emu_writeb(void *ctx, unsigned int off, u8 val)
@@ -208,7 +218,7 @@ static void emu_writeb(void *ctx, unsigned int off, u8 val)
 		violation(e, "byte write outside RAM0");
 	if (nfc_busy(e))
 		violation(e, "RAM0 written while the controller is busy");
-	e->ram0 = val;
+	e->ram0[0] = val;
 }
 
 static void emu_udelay(void *ctx, unsigned int us)

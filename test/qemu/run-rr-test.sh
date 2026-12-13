@@ -155,14 +155,14 @@ for sc in $SCENARIOS; do
 		need "$l" "ctnand_rr: restart: chip was at level 6; level 0 written in [0-9]+ us; $ok0" \
 			"$sc: restart handler wrote level 0, read back level 0"
 		need "$l" 'simsunxi: at restart: level 0, violations 0, program/erase 0' "$sc: chip at level 0 at the reset"
-		need "$l" 'simsunxi: at restart: controller commands 25, resets 0, violations 0' "$sc: 25 commands, registers used correctly"
+		need "$l" 'simsunxi: at restart: controller commands 26, resets 0, violations 0' "$sc: 26 commands, registers used correctly"
 		never "$l" 'simsunxi: at reboot' "$sc: reboot notifiers bypassed (emergency_restart)"
 		restarted "$sc" ;;
 	panic | panic0)
 		need "$l" "ctnand_rr: panic: chip was at level 4; level 0 written in [0-9]+ us, controller was busy, controller reset; $ok0" \
 			"$sc: panic notifier reset the stuck controller and wrote level 0"
 		need "$l" 'simsunxi: at panic: level 0, violations 0, program/erase 0' "$sc: chip at level 0 after the notifier"
-		need "$l" 'simsunxi: at panic: controller commands 25, resets 1, violations 0' "$sc: one controller reset, registers used correctly"
+		need "$l" 'simsunxi: at panic: controller commands 26, resets 1, violations 0' "$sc: one controller reset, registers used correctly"
 		if [ "$sc" = panic ]; then
 			need "$l" 'ctnand_rr: restart: chip at level 0, nothing to restore' "$sc: restart handler: nothing left to do"
 			need "$l" 'simsunxi: at restart: level 0, violations 0, program/erase 0' "$sc: chip at level 0 at the reset"

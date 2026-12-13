@@ -37,6 +37,7 @@
 #define CTRR_NFC_ADDR_HIGH	0x0018
 #define CTRR_NFC_CNT		0x0020
 #define CTRR_NFC_CMD		0x0024
+#define CTRR_NFC_RCMD_SET	0x0028	/* second command of a read (30h) */
 #define CTRR_NFC_ECC_CTL	0x0034
 #define CTRR_NFC_RAM0		0x0400
 #define CTRR_NFC_MAP_SIZE	0x0800	/* registers + RAM0, what must be mapped */
@@ -62,6 +63,7 @@
 #define CTRR_NFC_DATA_TRANS	(1u << 21)
 #define CTRR_NFC_SEND_CMD1	(1u << 22)
 #define CTRR_NFC_WAIT_FLAG	(1u << 23)	/* wait for R/B before done */
+#define CTRR_NFC_SEND_CMD2	(1u << 24)
 #define CTRR_NFC_DATA_SWAP_METHOD (1u << 26)
 /* ECC_CTL */
 #define CTRR_NFC_ECC_EN		(1u << 0)
@@ -77,7 +79,7 @@
 #define CTRR_PIO_IDLE_US	20000	/* controller ends a command or DMA page */
 #define CTRR_PIO_RESET_US	1000	/* controller reset bit clears */
 #define CTRR_PIO_READY_US	15000	/* chip ends a program or erase */
-#define CTRR_PIO_WAIT_OP_US	5000	/* operation that waits for R/B (FFh, 38h) */
+#define CTRR_PIO_WAIT_OP_US	5000	/* operation that waits for R/B (FFh, 38h, read) */
 #define CTRR_PIO_OP_US		1000	/* any other operation */
 
 /* Register access, supplied by the caller */
@@ -111,13 +113,23 @@ struct ctrr_pio {
 	const char *failed;	/* the step that failed, NULL if none */
 };
 
+/* One operation as the controller takes it (ctrr_pio_encode()) */
+#define CTRR_PIO_MAX_DIN	2	/* data bytes in: 37h 1, the page read 2 */
+
+struct ctrr_nfc_cmd {
+	u32 cmd;		/* NFC_REG_CMD */
+	u32 addr[2];		/* NFC_REG_ADDR_LOW, NFC_REG_ADDR_HIGH */
+	u32 rcmd;		/* NFC_REG_RCMD_SET, with CTRR_NFC_SEND_CMD2 */
+	u32 cnt;		/* data bytes, with CTRR_NFC_DATA_TRANS */
+	u8 data;		/* the byte out (36h frames) */
+};
+
 int ctrr_pio_check_cfg(const struct ctrr_pio_cfg *cfg, unsigned int cs);
 void ctrr_pio_init(struct ctrr_pio *p, const struct ctrr_pio_ops *ops,
 		   void *ctx, const struct ctrr_pio_cfg *cfg,
 		   unsigned int budget_us);
 unsigned int ctrr_pio_spent_us(const struct ctrr_pio *p);
-int ctrr_pio_encode(const struct hynix_rr_op *op, u32 *cmd, u32 *addr,
-		    u8 *data);
+int ctrr_pio_encode(const struct hynix_rr_op *op, struct ctrr_nfc_cmd *c);
 int ctrr_pio_prepare(struct ctrr_pio *p);
 int ctrr_pio_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf);
 
@@ -131,7 +143,7 @@ struct ctrr_emerg_report {
 	int level;			/* tracked level before, or HYNIX_RR_LEVEL_UNKNOWN */
 	int ret;			/* 0: level 0 written (or nothing to do) */
 	const char *failed;		/* step that failed */
-	int readback_ret;		/* 37h read-back: 0 = regs[] valid */
+	int readback_ret;		/* page read + 37h read-back: 0 = regs[] valid */
 	bool readback_ok;		/* regs[] equal level 0 of the table */
 	u8 regs[HYNIX_RR_REGS];
 	unsigned int spent_us;

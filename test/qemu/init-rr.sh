@@ -297,7 +297,7 @@ eq "level 5 -> 0" "$(sim level)" 0
 has "last: from level 5, read back level 0" "$(last)" "debugfs: level 5, result 0,"
 has "read-back" "$(last)" "(level 0)"
 has "pr_emerg line" "$(dmesg | grep 'debugfs: chip was at level 5')" "level 0 written in"
-eq "25 commands: FFh, 8 frames, 8 read-backs" "$(sim nfc_cmds)" 25
+eq "26 commands: FFh, 8 frames, a page read, 8 read-backs" "$(sim nfc_cmds)" 26
 echo 6 >$RR/force_level
 echo 1 >$SIM/nfc_mid_page
 echo 1 >$SIM/nfc_stuck

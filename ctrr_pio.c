@@ -117,42 +117,55 @@ static int fail(struct ctrr_pio *p, const char *step, int err)
 /* --- operations ------------------------------------------------------------- */
 
 /*
- * One hynix_rr operation as one NFC command word, exactly as
+ * One hynix_rr operation as one NFC command, exactly as
  * sunxi_nfc_exec_subop() (sunxi :1764-1858) encodes the nand_operation that
- * ctnand_rr_main.c builds for it (SPEC §9.1): the command in CMD1, one
- * address cycle, one data byte through RAM0, R/B wait for FFh and 38h.
- * Only the operations of a restore, the OTP exit and the 37h read-back are
- * needed here; the OTP read is never sent this way.
+ * ctnand_rr_main.c builds for it (SPEC §9.1): the first command in CMD1,
+ * the address cycles in ADDR_LOW/HIGH, the second command of a read in
+ * RCMD_SET, data through RAM0, R/B wait for FFh, 38h and the page read.
+ * Only what the emergency restore sends is supported: the restore, the OTP
+ * exit, the 2-byte page read and the 37h read-back (SPEC §9.3).
  */
-int ctrr_pio_encode(const struct hynix_rr_op *op, u32 *cmd, u32 *addr,
-		    u8 *data)
+int ctrr_pio_encode(const struct hynix_rr_op *op, struct ctrr_nfc_cmd *c)
 {
-	const u32 addr1 = CTRR_NFC_SEND_ADR | CTRR_NFC_ADR_NUM(1);
-	const u32 data1 = CTRR_NFC_DATA_TRANS | CTRR_NFC_DATA_SWAP_METHOD;
+	const u32 data = CTRR_NFC_DATA_TRANS | CTRR_NFC_DATA_SWAP_METHOD;
 
-	*addr = 0;
-	*data = 0;
+	memset(c, 0, sizeof(*c));
 	switch (op->type) {
 	case HYNIX_RR_OP_RESET:
-		*cmd = CTRR_NFC_SEND_CMD1 | HYNIX_RR_CMD_RESET | CTRR_NFC_WAIT_FLAG;
+		c->cmd = CTRR_NFC_SEND_CMD1 | HYNIX_RR_CMD_RESET | CTRR_NFC_WAIT_FLAG;
 		return 0;
 	case HYNIX_RR_OP_CMD:
-		*cmd = CTRR_NFC_SEND_CMD1 | op->cmd;
+		c->cmd = CTRR_NFC_SEND_CMD1 | op->cmd;
 		return 0;
 	case HYNIX_RR_OP_CMD_WAIT:
-		*cmd = CTRR_NFC_SEND_CMD1 | op->cmd | CTRR_NFC_WAIT_FLAG;
+		c->cmd = CTRR_NFC_SEND_CMD1 | op->cmd | CTRR_NFC_WAIT_FLAG;
 		return 0;
 	case HYNIX_RR_OP_CMD_ADDR_DOUT:
-		*cmd = CTRR_NFC_SEND_CMD1 | op->cmd | addr1 | data1 |
-		       CTRR_NFC_ACCESS_DIR;
-		*addr = op->addr;
-		*data = op->data;
+		c->cmd = CTRR_NFC_SEND_CMD1 | op->cmd | CTRR_NFC_SEND_ADR |
+			 CTRR_NFC_ADR_NUM(1) | data | CTRR_NFC_ACCESS_DIR;
+		c->addr[0] = op->addr;
+		c->cnt = 1;
+		c->data = op->data;
 		return 0;
 	case HYNIX_RR_OP_CMD_ADDR_DIN:
 		if (op->len != 1)
 			return -EINVAL;
-		*cmd = CTRR_NFC_SEND_CMD1 | op->cmd | addr1 | data1;
-		*addr = op->addr;
+		c->cmd = CTRR_NFC_SEND_CMD1 | op->cmd | CTRR_NFC_SEND_ADR |
+			 CTRR_NFC_ADR_NUM(1) | data;
+		c->addr[0] = op->addr;
+		c->cnt = 1;
+		return 0;
+	case HYNIX_RR_OP_READ_PAGE:
+		/* 00h, column 0 (2 cycles), row (3 cycles), 30h, wait, data */
+		if (!op->len || op->len > CTRR_PIO_MAX_DIN)
+			return -EINVAL;
+		c->cmd = CTRR_NFC_SEND_CMD1 | HYNIX_RR_CMD_READ0 |
+			 CTRR_NFC_SEND_ADR | CTRR_NFC_ADR_NUM(5) |
+			 CTRR_NFC_SEND_CMD2 | CTRR_NFC_WAIT_FLAG | data;
+		c->addr[0] = (op->page & 0xffffu) << 16;
+		c->addr[1] = (op->page >> 16) & 0xffu;
+		c->rcmd = HYNIX_RR_CMD_READSTART;
+		c->cnt = op->len;
 		return 0;
 	default:
 		return -EOPNOTSUPP;
@@ -230,44 +243,48 @@ int ctrr_pio_prepare(struct ctrr_pio *p)
 int ctrr_pio_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 {
 	struct ctrr_pio *p = ctx;
-	u32 cmd, addr;
-	u8 data;
+	struct ctrr_nfc_cmd c;
+	unsigned int i;
 	int ret;
 
-	ret = ctrr_pio_encode(op, &cmd, &addr, &data);
+	ret = ctrr_pio_encode(op, &c);
 	if (ret)
 		return fail(p, "operation not supported", ret);
 
 	/* sunxi_nfc_wait_cmd_fifo_empty(), sunxi :318-330 */
 	if (poll(p, CTRR_NFC_ST, CTRR_NFC_CMD_FIFO_STATUS, 0, CTRR_PIO_OP_US))
 		return fail(p, "command FIFO", -ETIMEDOUT);
-	if (!afford(p, 6))
+	if (!afford(p, 7))
 		return fail(p, "time budget", -ETIMEDOUT);
 	wr(p, CTRR_NFC_ST, CTRR_NFC_CMD_INT_FLAG);
-	if (cmd & CTRR_NFC_SEND_ADR) {
-		wr(p, CTRR_NFC_ADDR_LOW, addr);
-		wr(p, CTRR_NFC_ADDR_HIGH, 0);
+	if (c.cmd & CTRR_NFC_SEND_ADR) {
+		wr(p, CTRR_NFC_ADDR_LOW, c.addr[0]);
+		wr(p, CTRR_NFC_ADDR_HIGH, c.addr[1]);
 	}
-	if (cmd & CTRR_NFC_DATA_TRANS) {
-		wr(p, CTRR_NFC_CNT, 1);
-		if (cmd & CTRR_NFC_ACCESS_DIR) {
+	if (c.cmd & CTRR_NFC_SEND_CMD2)
+		wr(p, CTRR_NFC_RCMD_SET, c.rcmd);
+	if (c.cmd & CTRR_NFC_DATA_TRANS) {
+		wr(p, CTRR_NFC_CNT, c.cnt);
+		if (c.cmd & CTRR_NFC_ACCESS_DIR) {
 			charge(p, 1);
-			p->ops->wr8(p->ctx, CTRR_NFC_RAM0, data);
+			p->ops->wr8(p->ctx, CTRR_NFC_RAM0, c.data);
 		}
 	}
-	wr(p, CTRR_NFC_CMD, cmd);
+	wr(p, CTRR_NFC_CMD, c.cmd);
 
 	/* sunxi_nfc_wait_events(nfc, NFC_CMD_INT_FLAG, ...), sunxi :278-316 */
 	if (poll(p, CTRR_NFC_ST, CTRR_NFC_CMD_INT_FLAG, CTRR_NFC_CMD_INT_FLAG,
-		 cmd & CTRR_NFC_WAIT_FLAG ? CTRR_PIO_WAIT_OP_US : CTRR_PIO_OP_US))
-		return fail(p, cmd & CTRR_NFC_WAIT_FLAG ? "wait for R/B" :
+		 c.cmd & CTRR_NFC_WAIT_FLAG ? CTRR_PIO_WAIT_OP_US : CTRR_PIO_OP_US))
+		return fail(p, c.cmd & CTRR_NFC_WAIT_FLAG ? "wait for R/B" :
 			    "command completion", -ETIMEDOUT);
-	if (!afford(p, 2))
+	if (!afford(p, 1 + CTRR_PIO_MAX_DIN))
 		return fail(p, "time budget", -ETIMEDOUT);
 	wr(p, CTRR_NFC_ST, CTRR_NFC_CMD_INT_FLAG);
-	if ((cmd & CTRR_NFC_DATA_TRANS) && !(cmd & CTRR_NFC_ACCESS_DIR) && buf) {
-		charge(p, 1);
-		*buf = p->ops->rd8(p->ctx, CTRR_NFC_RAM0);
+	if ((c.cmd & CTRR_NFC_DATA_TRANS) && !(c.cmd & CTRR_NFC_ACCESS_DIR) && buf) {
+		for (i = 0; i < c.cnt; i++) {
+			charge(p, 1);
+			buf[i] = p->ops->rd8(p->ctx, CTRR_NFC_RAM0 + i);
+		}
 	}
 	return 0;
 }
@@ -288,14 +305,21 @@ bool ctrr_op_may_change_regs(const struct hynix_rr_op *op)
 /*
  * SPEC §5.3: if @level (the level the glue tracked) is not 0, bring the
  * controller into a known state and write level 0 like any restore (FFh,
- * then the eight registers), then read the registers back with 37h.
+ * then the eight registers), read one page, then read the registers back
+ * with 37h.
  * Returns 0 when level 0 was written or nothing had to be done, else the
  * first error; @rep says what happened.
  */
+static const struct hynix_rr_op ctrr_settle_read = {
+	.type = HYNIX_RR_OP_READ_PAGE, .page = HYNIX_RR_OTP_PAGE,
+	.len = HYNIX_RR_HDR_BYTES,
+};
+
 int ctrr_emergency_restore(struct ctrr_pio *p, const struct hynix_rr_table *t,
 			   int level, struct ctrr_emerg_report *rep)
 {
 	struct hynix_rr_io io = { .exec = ctrr_pio_exec, .ctx = p };
+	u8 settle[HYNIX_RR_HDR_BYTES];
 	int ret = 0;
 
 	memset(rep, 0, sizeof(*rep));
@@ -308,7 +332,16 @@ int ctrr_emergency_restore(struct ctrr_pio *p, const struct hynix_rr_table *t,
 	if (!ret)
 		ret = hynix_rr_restore_defaults(&io, t);
 	if (!ret) {
-		rep->readback_ret = hynix_rr_read_regs(&io, rep->regs);
+		/*
+		 * On the bench, 37h right after a register write returned the
+		 * values of the last read (BENCH-TEST.md section 7). One page
+		 * read first: the 2-byte read of row 0x200 (SPEC §3.1 step 9),
+		 * outside OTP mode a plain array read, which also makes the
+		 * chip use level 0 before the reset.
+		 */
+		rep->readback_ret = hynix_rr_exec(&io, &ctrr_settle_read, settle);
+		if (!rep->readback_ret)
+			rep->readback_ret = hynix_rr_read_regs(&io, rep->regs);
 		rep->readback_ok = !rep->readback_ret &&
 				   !memcmp(rep->regs, t->val[0], HYNIX_RR_REGS);
 	}

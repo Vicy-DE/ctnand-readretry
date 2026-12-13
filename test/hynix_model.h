@@ -13,6 +13,9 @@
  *    leaves it.
  *  - A page decodes cleanly at level L if the eight read-retry registers hold
  *    exactly row L of the OTP table and L is in the page's good-level mask.
+ *  - Only with latch_on_read: 37h returns the values in use since the last
+ *    array page read, not the ones written since (what board #1 showed,
+ *    BENCH-TEST.md section 7).
  */
 #ifndef HYNIX_MODEL_H
 #define HYNIX_MODEL_H
@@ -42,10 +45,12 @@ struct hm_chip {
 	u8 otp[HYNIX_RR_HDR_BYTES + HYNIX_RR_OTP_BYTES];	/* as stored */
 	u8 power_on[HYNIX_RR_REGS];	/* register values after power-up */
 	bool allow_generic;	/* accept 90h, 70h and a bare 00h (core probe) */
+	bool latch_on_read;	/* 37h returns the values of the last array read */
 	u8 id[8];		/* READ ID at address 00h */
 
 	/* registers (index = register address) and frame staging */
 	u8 reg[256];
+	u8 applied[256];	/* latch_on_read: in use since the last read */
 	u8 staged_addr[32];
 	u8 staged_val[32];
 	unsigned int nstaged;
