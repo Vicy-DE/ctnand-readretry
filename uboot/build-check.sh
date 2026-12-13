@@ -2,11 +2,13 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Apply P6, and P17 (the SPL part) if it is there, to a copy of
-# u-boot-2023.01 (no fuzz) and build Cubietruck_defconfig (which has
-# CONFIG_NAND_SUNXI=y in this tree, so the options default to y) three
-# times: unchanged defconfig, options forced on, options off. Fails on a
-# compiler warning in a touched file and checks the symbols in u-boot and
-# in the SPL.
+# u-boot-2023.01 (no fuzz) and build Cubietruck_defconfig with
+# CONFIG_NAND_SUNXI=y, so that the options default to y, three times:
+# options at their defaults, forced on, off. The release's
+# Cubietruck_defconfig has no NAND: the driver and the chip's geometry are
+# added to the configuration unless the tree's defconfig has them already.
+# Fails on a compiler warning in a touched file and checks the symbols in
+# u-boot and in the SPL.
 #
 # Usage: uboot/build-check.sh [UBOOT_TREE]
 #   PATCH  patch to check (default: the one next to this script)
@@ -37,10 +39,28 @@ if [ -f "$PATCH_SPL" ]; then
 fi
 make -s mrproper
 
+# without pylibfdt on the host (swig), do not try to build it: only the
+# final binman image needs it
+PYLIBFDT=()
+python3 -c 'import libfdt' 2>/dev/null || PYLIBFDT=(CONFIG_PYLIBFDT=)
+
 rc=0
-build() { # tag enable(y/n)
+build() { # tag enable(y/n/-)
 	local o=$WORK/out-$1 log=$WORK/build-$1.log
 	make -s O="$o" Cubietruck_defconfig
+	if ! grep -q '^CONFIG_NAND_SUNXI=y' "$o/.config"; then
+		sed -i '/CONFIG_MTD\(_RAW_NAND\)\? is not set\|^CONFIG_MTD\(_RAW_NAND\)\?=/d' "$o/.config"
+		cat >>"$o/.config" <<-'EOC'
+			CONFIG_MTD=y
+			CONFIG_MTD_RAW_NAND=y
+			CONFIG_NAND_SUNXI=y
+			CONFIG_CMD_NAND=y
+			CONFIG_CMD_MTD=y
+			CONFIG_SYS_NAND_BLOCK_SIZE=0x200000
+			CONFIG_SYS_NAND_PAGE_SIZE=8192
+			CONFIG_SYS_NAND_OOBSIZE=640
+		EOC
+	fi
 	[ "$2" = - ] || sed -i '/CONFIG_\(SPL_\)\?NAND_HYNIX_H27UCG8T2ATR_READ_RETRY/d' "$o/.config"
 	if [ "$2" = - ]; then
 		:
@@ -55,7 +75,7 @@ build() { # tag enable(y/n)
 	grep -E '^CONFIG_(NAND_SUNXI|MTD_RAW_NAND|(SPL_)?NAND_HYNIX_H27UCG8T2ATR_READ_RETRY)=' "$o/.config" | sed 's/^/   /'
 	echo "== build $1 (log $log)"
 	set +e
-	make O="$o" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" >"$log" 2>&1
+	make O="$o" CROSS_COMPILE="$CROSS_COMPILE" -j"$JOBS" "${PYLIBFDT[@]}" >"$log" 2>&1
 	local mrc=$?
 	set -e
 	echo "   make exit $mrc"

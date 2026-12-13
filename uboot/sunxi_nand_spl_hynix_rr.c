@@ -91,7 +91,10 @@ static int hrr_spl_nfc(u32 cmd, u32 addr, u32 cnt, u8 *buf)
 	return ret;
 }
 
-/* @n operations of a table; stop at the first error unless @all */
+/*
+ * @n operations of a table; stop at the first error unless @all. No table
+ * holds a data-in operation, so nothing is written through the cast.
+ */
 static int hrr_spl_ops(const struct hrr_spl_op *op, int n, bool all)
 {
 	int ret = 0, r;
@@ -180,7 +183,7 @@ static void hrr_spl_init(void)
 	if (!ret)
 		ret = hrr_spl_set_level(0, false);
 	if (!ret)
-		ret = hrr_spl_read_row(id);
+		ret = hrr_spl_read_row(id);	/* the two bytes are not used */
 	if (ret) {
 		printf("SPL: NAND read-retry off (%d)\n", ret);
 		return;

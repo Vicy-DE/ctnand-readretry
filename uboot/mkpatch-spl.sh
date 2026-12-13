@@ -16,8 +16,12 @@
 # touched files (P6 applied and committed first), with the identity below,
 # and written by git format-patch. P6 itself is not regenerated.
 #
+# The patch keeps the date of the one it replaces, so that unchanged sources
+# give the same bytes again; DATE=now (or any date git accepts) sets it.
+#
 # Usage: uboot/mkpatch-spl.sh [UBOOT_TREE]
 #   OUT   patch to write (default: next to this script)
+#   DATE  date of the patch (default: that of $OUT if it exists, else now)
 #   P6    P6 patch (default: next to this script)
 #   WORK  scratch directory (default: under $TMPDIR)
 set -euo pipefail
@@ -30,6 +34,8 @@ OUT=${OUT:-$HERE/P17-spl-hynix-h27ucg8t2atr-read-retry.patch}
 P6=${P6:-$HERE/P6-hynix-h27ucg8t2atr-read-retry.patch}
 NAME="Vicy-DE"
 EMAIL="maier_victor@web.de"
+DATE=${DATE:-$(sed -n '1,/^$/s/^Date: //p' "$OUT" 2>/dev/null || true)}
+if [ -z "$DATE" ] || [ "$DATE" = now ]; then DATE=$(date -R); fi
 
 RAW=drivers/mtd/nand/raw
 # every file P6 touches, so that it applies, and the SPL driver
@@ -164,7 +170,7 @@ open(p, "w", encoding="utf-8").write(s)
 PYEOF
 
 git add -A
-GIT_AUTHOR_DATE="$(date -R)" GIT_COMMITTER_DATE="$(date -R)" git commit -q -F - <<'MSG'
+GIT_AUTHOR_DATE="$DATE" GIT_COMMITTER_DATE="$DATE" git commit -q -F - <<'MSG'
 mtd: rawnand: sunxi_spl: default read level for the H27UCG8T2ATR-BC
 
 The SK Hynix H27UCG8T2ATR-BC keeps its eight read-retry registers through
@@ -188,9 +194,9 @@ can still be read. If none decodes, the page is loaded once more at level
 For another chip nothing is sent after READ ID, and the SPL reads as
 before. With a table that fails its checks no level is written; the OTP
 access leaves CCh = 4Dh and FFh = 40h, as P6 does at every boot. The
-commands are FFh, 90h, 36h, 16h, 17h,
-04h, 19h, 00h, 30h and 38h; no program or erase command. The table
-buffer lives in the SPL's BSS (DRAM). About 1 KiB of SPL code.
+commands are FFh, 90h, 36h, 16h, 17h, 04h, 19h, 00h, 30h and 38h; no
+program or erase command. The table buffer lives in the SPL's BSS (DRAM).
+About 1 KiB of SPL code.
 MSG
 
 git format-patch -1 --stdout --no-signature >"$OUT.new.$$"
