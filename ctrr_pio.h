@@ -54,6 +54,7 @@
 #define CTRR_NFC_CMD_INT_FLAG	(1u << 1)
 #define CTRR_NFC_CMD_FIFO_STATUS (1u << 3)	/* command FIFO full */
 #define CTRR_NFC_STA		(1u << 4)	/* controller busy */
+#define CTRR_NFC_BUSY		(CTRR_NFC_CMD_FIFO_STATUS | CTRR_NFC_STA)
 #define CTRR_NFC_INT_MASK	(7u << 0)	/* B2R, CMD, DMA */
 #define CTRR_NFC_RB_STATE(x)	(1u << ((x) + 8))	/* R/B pin x high: ready */
 /* CMD */
@@ -117,9 +118,9 @@ struct ctrr_pio {
 #define CTRR_PIO_MAX_DIN	2	/* data bytes in: 37h 1, the page read 2 */
 
 struct ctrr_nfc_cmd {
-	u32 cmd;		/* NFC_REG_CMD */
-	u32 addr[2];		/* NFC_REG_ADDR_LOW, NFC_REG_ADDR_HIGH */
-	u32 rcmd;		/* NFC_REG_RCMD_SET, with CTRR_NFC_SEND_CMD2 */
+	u32 cmd;		/* CTRR_NFC_CMD */
+	u32 addr[2];		/* CTRR_NFC_ADDR_LOW, CTRR_NFC_ADDR_HIGH */
+	u32 rcmd;		/* CTRR_NFC_RCMD_SET, with CTRR_NFC_SEND_CMD2 */
 	u32 cnt;		/* data bytes, with CTRR_NFC_DATA_TRANS */
 	u8 data;		/* the byte out (36h frames) */
 };
@@ -128,10 +129,7 @@ int ctrr_pio_check_cfg(const struct ctrr_pio_cfg *cfg, unsigned int cs);
 void ctrr_pio_init(struct ctrr_pio *p, const struct ctrr_pio_ops *ops,
 		   void *ctx, const struct ctrr_pio_cfg *cfg,
 		   unsigned int budget_us);
-unsigned int ctrr_pio_spent_us(const struct ctrr_pio *p);
 int ctrr_pio_encode(const struct hynix_rr_op *op, struct ctrr_nfc_cmd *c);
-int ctrr_pio_prepare(struct ctrr_pio *p);
-int ctrr_pio_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf);
 
 /* --- level tracking for the emergency path -------------------------------- */
 

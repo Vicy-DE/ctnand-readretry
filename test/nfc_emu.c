@@ -6,8 +6,6 @@
 #include "nfc_emu.h"
 #include "sunxi_nfc_model.h"
 
-#define BUSY	(CTRR_NFC_CMD_FIFO_STATUS | CTRR_NFC_STA)
-
 static void violation(struct nfc_emu *e, const char *what)
 {
 	e->violations++;
@@ -116,7 +114,7 @@ static u32 emu_readl(void *ctx, unsigned int off)
 	case CTRR_NFC_ST:
 		v = e->st;
 		if (e->stuck || e->resetting || e->now < e->busy_until)
-			v |= BUSY;
+			v |= CTRR_NFC_BUSY;
 		else if (e->cmd_running)
 			v |= CTRR_NFC_STA;
 		if (chip_ready(e))

@@ -18,8 +18,6 @@
 
 #include "ctrr_pio.h"
 
-#define CTRR_NFC_BUSY	(CTRR_NFC_CMD_FIFO_STATUS | CTRR_NFC_STA)
-
 /*
  * Is @cfg, read from the controller at bind, a plausible selection of the
  * chip on chip select @cs with R/B pin cfg->rb? sunxi_nfc_select_chip()
@@ -39,6 +37,7 @@ int ctrr_pio_check_cfg(const struct ctrr_pio_cfg *cfg, unsigned int cs)
 	return 0;
 }
 
+/* Start a restore: nothing found yet, the whole of @budget_us left */
 void ctrr_pio_init(struct ctrr_pio *p, const struct ctrr_pio_ops *ops,
 		   void *ctx, const struct ctrr_pio_cfg *cfg,
 		   unsigned int budget_us)
@@ -49,11 +48,6 @@ void ctrr_pio_init(struct ctrr_pio *p, const struct ctrr_pio_ops *ops,
 	p->cfg = *cfg;
 	p->budget_us = budget_us;
 	p->left_us = budget_us;
-}
-
-unsigned int ctrr_pio_spent_us(const struct ctrr_pio *p)
-{
-	return p->budget_us - p->left_us;
 }
 
 /* --- budgeted register access --------------------------------------------- */
@@ -107,11 +101,17 @@ static int poll(struct ctrr_pio *p, unsigned int off, u32 mask, u32 want,
 	}
 }
 
+/* Record the first step that failed, for the report */
 static int fail(struct ctrr_pio *p, const char *step, int err)
 {
 	if (!p->failed)
 		p->failed = step;
 	return err;
+}
+
+static int out_of_budget(struct ctrr_pio *p)
+{
+	return fail(p, "time budget", -ETIMEDOUT);
 }
 
 /* --- operations ------------------------------------------------------------- */
@@ -173,13 +173,35 @@ int ctrr_pio_encode(const struct hynix_rr_op *op, struct ctrr_nfc_cmd *c)
 }
 
 /*
+ * Reset a controller that stays busy, like sunxi_nfc_rst() (sunxi :332-347),
+ * and write the chip's timings back.
+ */
+static int ctrr_pio_reset_nfc(struct ctrr_pio *p)
+{
+	p->nfc_reset = true;
+	if (!afford(p, 2))
+		return out_of_budget(p);
+	wr(p, CTRR_NFC_ECC_CTL, 0);
+	wr(p, CTRR_NFC_CTL, CTRR_NFC_RESET);
+	if (poll(p, CTRR_NFC_CTL, CTRR_NFC_RESET, 0, CTRR_PIO_RESET_US))
+		return fail(p, "controller reset", -ETIMEDOUT);
+	if (!afford(p, 3))
+		return out_of_budget(p);
+	wr(p, CTRR_NFC_TIMING_CTL, p->cfg.timing_ctl);
+	wr(p, CTRR_NFC_TIMING_CFG, p->cfg.timing_cfg);
+	if (rd(p, CTRR_NFC_ST) & CTRR_NFC_BUSY)
+		return fail(p, "controller busy after reset", -EBUSY);
+	return 0;
+}
+
+/*
  * Bring the controller into the state sunxi_nand keeps between operations,
  * without waiting longer than the budget allows:
  *  1. NFC interrupts off, so that no flag is cleared behind our back.
  *  2. Let a command or a DMA page transfer that a stopped CPU started run
  *     to its end (CTRR_PIO_IDLE_US). If the controller stays busy (e.g. a
- *     DMA page operation whose DMA channel never started), reset it like
- *     sunxi_nfc_rst() (sunxi :332-347) and write the chip's timings back.
+ *     DMA page operation whose DMA channel never started), reset it
+ *     (ctrr_pio_reset_nfc()).
  *  3. ECC, randomizer and DMA off (sunxi_nfc_hw_ecc_disable(),
  *     sunxi_nfc_randomizer_disable(), sunxi_nfc_dma_op_cleanup(); sunxi
  *     :695, :649, :406), the chip selected (sunxi_nfc_select_chip()),
@@ -189,36 +211,25 @@ int ctrr_pio_encode(const struct hynix_rr_op *op, struct ctrr_nfc_cmd *c)
  *     an aborted erase is recoverable, a boot ROM that cannot read boot0
  *     is not.
  */
-int ctrr_pio_prepare(struct ctrr_pio *p)
+static int ctrr_pio_prepare(struct ctrr_pio *p)
 {
 	const u32 rb = CTRR_NFC_RB_STATE(p->cfg.rb);
-	const char *budget = "time budget";
+	int ret;
 
 	if (!afford(p, 2))
-		return fail(p, budget, -ETIMEDOUT);
+		return out_of_budget(p);
 	wr(p, CTRR_NFC_INT, 0);
 	if (rd(p, CTRR_NFC_ST) & CTRR_NFC_BUSY) {
 		p->nfc_busy = true;
 		if (poll(p, CTRR_NFC_ST, CTRR_NFC_BUSY, 0, CTRR_PIO_IDLE_US)) {
-			p->nfc_reset = true;
-			if (!afford(p, 2))
-				return fail(p, budget, -ETIMEDOUT);
-			wr(p, CTRR_NFC_ECC_CTL, 0);
-			wr(p, CTRR_NFC_CTL, CTRR_NFC_RESET);
-			if (poll(p, CTRR_NFC_CTL, CTRR_NFC_RESET, 0,
-				 CTRR_PIO_RESET_US))
-				return fail(p, "controller reset", -ETIMEDOUT);
-			if (!afford(p, 3))
-				return fail(p, budget, -ETIMEDOUT);
-			wr(p, CTRR_NFC_TIMING_CTL, p->cfg.timing_ctl);
-			wr(p, CTRR_NFC_TIMING_CFG, p->cfg.timing_cfg);
-			if (rd(p, CTRR_NFC_ST) & CTRR_NFC_BUSY)
-				return fail(p, "controller busy after reset",
-					    -EBUSY);
+			ret = ctrr_pio_reset_nfc(p);
+			if (ret)
+				return ret;
 		}
 	}
+
 	if (!afford(p, 5))
-		return fail(p, budget, -ETIMEDOUT);
+		return out_of_budget(p);
 	wr(p, CTRR_NFC_ECC_CTL, rd(p, CTRR_NFC_ECC_CTL) &
 	   ~(CTRR_NFC_ECC_EN | CTRR_NFC_RANDOM_EN));
 	wr(p, CTRR_NFC_CTL, p->cfg.ctl & ~CTRR_NFC_RAM_METHOD);
@@ -230,7 +241,7 @@ int ctrr_pio_prepare(struct ctrr_pio *p)
 			p->chip_stuck = true;
 	}
 	if (!p->left_us)
-		return fail(p, budget, -ETIMEDOUT);
+		return out_of_budget(p);
 	return 0;
 }
 
@@ -240,22 +251,26 @@ int ctrr_pio_prepare(struct ctrr_pio *p)
  * bounded by the budget. A timed-out command is not cleaned up: the caller
  * stops at the first error.
  */
-int ctrr_pio_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
+static int ctrr_pio_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 {
 	struct ctrr_pio *p = ctx;
 	struct ctrr_nfc_cmd c;
+	bool wait_rb, data_in;
 	unsigned int i;
 	int ret;
 
 	ret = ctrr_pio_encode(op, &c);
 	if (ret)
 		return fail(p, "operation not supported", ret);
+	wait_rb = c.cmd & CTRR_NFC_WAIT_FLAG;
+	data_in = (c.cmd & CTRR_NFC_DATA_TRANS) &&
+		  !(c.cmd & CTRR_NFC_ACCESS_DIR);
 
 	/* sunxi_nfc_wait_cmd_fifo_empty(), sunxi :318-330 */
 	if (poll(p, CTRR_NFC_ST, CTRR_NFC_CMD_FIFO_STATUS, 0, CTRR_PIO_OP_US))
 		return fail(p, "command FIFO", -ETIMEDOUT);
-	if (!afford(p, 7))
-		return fail(p, "time budget", -ETIMEDOUT);
+	if (!afford(p, 7))	/* the most one command writes */
+		return out_of_budget(p);
 	wr(p, CTRR_NFC_ST, CTRR_NFC_CMD_INT_FLAG);
 	if (c.cmd & CTRR_NFC_SEND_ADR) {
 		wr(p, CTRR_NFC_ADDR_LOW, c.addr[0]);
@@ -274,13 +289,13 @@ int ctrr_pio_exec(void *ctx, const struct hynix_rr_op *op, u8 *buf)
 
 	/* sunxi_nfc_wait_events(nfc, NFC_CMD_INT_FLAG, ...), sunxi :278-316 */
 	if (poll(p, CTRR_NFC_ST, CTRR_NFC_CMD_INT_FLAG, CTRR_NFC_CMD_INT_FLAG,
-		 c.cmd & CTRR_NFC_WAIT_FLAG ? CTRR_PIO_WAIT_OP_US : CTRR_PIO_OP_US))
-		return fail(p, c.cmd & CTRR_NFC_WAIT_FLAG ? "wait for R/B" :
-			    "command completion", -ETIMEDOUT);
+		 wait_rb ? CTRR_PIO_WAIT_OP_US : CTRR_PIO_OP_US))
+		return fail(p, wait_rb ? "wait for R/B" : "command completion",
+			    -ETIMEDOUT);
 	if (!afford(p, 1 + CTRR_PIO_MAX_DIN))
-		return fail(p, "time budget", -ETIMEDOUT);
+		return out_of_budget(p);
 	wr(p, CTRR_NFC_ST, CTRR_NFC_CMD_INT_FLAG);
-	if ((c.cmd & CTRR_NFC_DATA_TRANS) && !(c.cmd & CTRR_NFC_ACCESS_DIR) && buf) {
+	if (data_in && buf) {
 		for (i = 0; i < c.cnt; i++) {
 			charge(p, 1);
 			buf[i] = p->ops->rd8(p->ctx, CTRR_NFC_RAM0 + i);
@@ -303,6 +318,18 @@ bool ctrr_op_may_change_regs(const struct hynix_rr_op *op)
 }
 
 /*
+ * The page read before the 37h read-back. On the bench, 37h right after a
+ * register write returned the values of the last read (BENCH-TEST.md
+ * section 7). This is the 2-byte read of row 0x200 (SPEC §3.1 step 9),
+ * outside OTP mode a plain array read, which also makes the chip use
+ * level 0 before the reset.
+ */
+static const struct hynix_rr_op ctrr_settle_read = {
+	.type = HYNIX_RR_OP_READ_PAGE, .page = HYNIX_RR_OTP_PAGE,
+	.len = HYNIX_RR_HDR_BYTES,
+};
+
+/*
  * SPEC §5.3: if @level (the level the glue tracked) is not 0, bring the
  * controller into a known state and write level 0 like any restore (FFh,
  * then the eight registers), read one page, then read the registers back
@@ -310,17 +337,12 @@ bool ctrr_op_may_change_regs(const struct hynix_rr_op *op)
  * Returns 0 when level 0 was written or nothing had to be done, else the
  * first error; @rep says what happened.
  */
-static const struct hynix_rr_op ctrr_settle_read = {
-	.type = HYNIX_RR_OP_READ_PAGE, .page = HYNIX_RR_OTP_PAGE,
-	.len = HYNIX_RR_HDR_BYTES,
-};
-
 int ctrr_emergency_restore(struct ctrr_pio *p, const struct hynix_rr_table *t,
 			   int level, struct ctrr_emerg_report *rep)
 {
 	struct hynix_rr_io io = { .exec = ctrr_pio_exec, .ctx = p };
 	u8 settle[HYNIX_RR_HDR_BYTES];
-	int ret = 0;
+	int ret;
 
 	memset(rep, 0, sizeof(*rep));
 	rep->level = level;
@@ -332,13 +354,6 @@ int ctrr_emergency_restore(struct ctrr_pio *p, const struct hynix_rr_table *t,
 	if (!ret)
 		ret = hynix_rr_restore_defaults(&io, t);
 	if (!ret) {
-		/*
-		 * On the bench, 37h right after a register write returned the
-		 * values of the last read (BENCH-TEST.md section 7). One page
-		 * read first: the 2-byte read of row 0x200 (SPEC §3.1 step 9),
-		 * outside OTP mode a plain array read, which also makes the
-		 * chip use level 0 before the reset.
-		 */
 		rep->readback_ret = hynix_rr_exec(&io, &ctrr_settle_read, settle);
 		if (!rep->readback_ret)
 			rep->readback_ret = hynix_rr_read_regs(&io, rep->regs);
@@ -347,7 +362,7 @@ int ctrr_emergency_restore(struct ctrr_pio *p, const struct hynix_rr_table *t,
 	}
 	rep->ret = ret;
 	rep->failed = p->failed;
-	rep->spent_us = ctrr_pio_spent_us(p);
+	rep->spent_us = p->budget_us - p->left_us;
 	rep->nfc_busy = p->nfc_busy;
 	rep->nfc_reset = p->nfc_reset;
 	rep->chip_busy = p->chip_busy;

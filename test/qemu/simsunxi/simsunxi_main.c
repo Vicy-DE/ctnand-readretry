@@ -300,8 +300,6 @@ static int sim_exec_op(struct nand_chip *nand, const struct nand_operation *op,
 
 /* --- register model for ctnand_rr's polled path (simsunxi_nfc.h) -------- */
 
-#define SIM_NFC_BUSY	(CTRR_NFC_CMD_FIFO_STATUS | CTRR_NFC_STA)
-
 static void nfc_violation(struct sim_nfc *n, const char *what)
 {
 	n->violations++;
@@ -357,10 +355,10 @@ static u32 nfc_rd32(void *ctx, unsigned int off)
 	case CTRR_NFC_ST:
 		v = n->st;
 		if (n->stuck || n->reset_polls) {
-			v |= SIM_NFC_BUSY;
+			v |= CTRR_NFC_BUSY;
 		} else if (n->busy_polls) {
 			n->busy_polls--;
-			v |= SIM_NFC_BUSY;
+			v |= CTRR_NFC_BUSY;
 		} else if (n->cmd_hangs) {
 			v |= CTRR_NFC_STA;
 		}

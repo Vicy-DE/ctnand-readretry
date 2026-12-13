@@ -253,6 +253,7 @@ static int ctrr_exec_op(struct nand_chip *chip, const struct hynix_rr_op *op,
  * wmb() there completes the store before the operation reaches the chip,
  * so 0 seen by the emergency path means the registers hold level 0; any
  * other value, or a stale one, only costs a restore that was not needed.
+ * The emergency path itself stores 0 after it has written level 0.
  */
 static void ctrr_hw_note(int level)
 {
@@ -480,24 +481,31 @@ static void ctrr_restore_fn(struct work_struct *work)
 
 /* --- emergency restore: restart and panic (SPEC §5.3) ---------------------- */
 
+static void __iomem *ctrr_mmio_reg(void *ctx, unsigned int off)
+{
+	const struct ctrr_mmio *mmio = ctx;
+
+	return mmio->base + off;
+}
+
 static u32 ctrr_mmio_readl(void *ctx, unsigned int off)
 {
-	return readl(((struct ctrr_mmio *)ctx)->base + off);
+	return readl(ctrr_mmio_reg(ctx, off));
 }
 
 static void ctrr_mmio_writel(void *ctx, unsigned int off, u32 val)
 {
-	writel(val, ((struct ctrr_mmio *)ctx)->base + off);
+	writel(val, ctrr_mmio_reg(ctx, off));
 }
 
 static u8 ctrr_mmio_readb(void *ctx, unsigned int off)
 {
-	return readb(((struct ctrr_mmio *)ctx)->base + off);
+	return readb(ctrr_mmio_reg(ctx, off));
 }
 
 static void ctrr_mmio_writeb(void *ctx, unsigned int off, u8 val)
 {
-	writeb(val, ((struct ctrr_mmio *)ctx)->base + off);
+	writeb(val, ctrr_mmio_reg(ctx, off));
 }
 
 static void ctrr_mmio_udelay(void *ctx, unsigned int us)
@@ -600,8 +608,7 @@ static void ctrr_pio_attach(struct mtd_info *master, struct nand_chip *chip)
 	if (ctrr_pio_check_cfg(cfg, cs)) {
 		ctrr_pio_refuse("controller CTL %08x does not select CE%u with R/B %u",
 				cfg->ctl, cs, rb);
-		ctrr_pio_unmap();
-		goto off;
+		goto unmap;
 	}
 	atomic_set(&ctrr.emerg_busy, 0);
 	ctrr.pio_reason[0] = 0;
@@ -609,6 +616,9 @@ static void ctrr_pio_attach(struct mtd_info *master, struct nand_chip *chip)
 	pr_info("emergency restore ready: NFC CTL %08x, CE%u, R/B %u\n",
 		cfg->ctl, cs, rb);
 	return;
+
+unmap:
+	ctrr_pio_unmap();
 off:
 	pr_warn("emergency restore unavailable: %s. A restart or panic inside a retry sequence can leave the chip at a retry level (SPEC 5.3)\n",
 		ctrr.pio_reason);
