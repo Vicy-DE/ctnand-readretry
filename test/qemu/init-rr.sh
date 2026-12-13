@@ -6,6 +6,11 @@
 # and ctnand_rr in several configurations and checks the results through
 # debugfs, sysfs and /dev/mtd2. Ends with a reboot to exercise the reboot
 # notifier; the host runner checks the console log.
+#
+# With rrtest=<scenario> on the kernel command line it runs one restart or
+# panic scenario of the emergency restore instead (SPEC 5.3), with the test
+# build of ctnand_rr ($M/test/ctnand_rr.ko, which drives simsunxi's model of
+# the controller registers), and ends in that restart or panic.
 PATH=/bin:/sbin
 export PATH
 /bin/busybox mount -t proc proc /proc
@@ -53,7 +58,61 @@ sim_clean() {
 	eq "$1: no protocol violation" "$(sim violations)" 0
 	[ "$(sim violations)" = 0 ] || echo "RRTEST      last violation: $(sim last_violation)"
 	eq "$1: no program/erase opcode" "$(sim program_erase)" 0
+	eq "$1: controller registers used correctly" "$(sim nfc_violations)" 0
+	[ "$(sim nfc_violations)" = 0 ] || echo "RRTEST      last: $(sim nfc_last_violation)"
 }
+rrt_load() { insmod $M/test/ctnand_rr.ko "$@" || bad "insmod test/ctnand_rr $*"; }
+last() { awk '$1 == "last" { sub(/^last +/, ""); print }' $RR/state; }
+
+# --- one restart or panic scenario per boot (rrtest=...) --------------------
+scenario() {
+	section "boot rrtest=$1"
+	sim_load
+	rrt_load probe_only=1
+	has "$1: emergency restore ready" "$(cat $RR/state)" "emergency   ready (NFC CTL 00000301, R/B 0)"
+	case $1 in
+	sysrq)	# sysrq-b at level 6, chip->lock held by another thread
+		echo 6 >$RR/force_level
+		echo 1 >$SIM/hold_chip_lock
+		eq "$1: level 6" "$(sim level)" 6 ;;
+	panic)	# oops -> panic (oops=panic panic=-1) at level 4, the controller
+		# stuck in a DMA page operation of a stopped CPU
+		echo 4 >$RR/force_level
+		echo 1 >$SIM/nfc_mid_page
+		echo 1 >$SIM/nfc_stuck
+		eq "$1: level 4" "$(sim level)" 4 ;;
+	panic0)	# the same with panic=0: panic() never restarts
+		echo 4 >$RR/force_level
+		echo 1 >$SIM/nfc_mid_page
+		echo 1 >$SIM/nfc_stuck
+		eq "$1: level 4" "$(sim level)" 4 ;;
+	rbstuck) # sysrq-b at level 6 with R/B stuck low: give up in time
+		echo 6 >$RR/force_level
+		echo 1 >$SIM/nfc_rb_stuck
+		eq "$1: level 6" "$(sim level)" 6 ;;
+	reboot)	# reboot -f at level 6: the reboot notifier restores first
+		echo 6 >$RR/force_level
+		eq "$1: level 6" "$(sim level)" 6 ;;
+	*)	bad "unknown scenario $1" ;;
+	esac
+	cat /sys/kernel/debug/simsunxi/trace >/dev/null	# mark: report what follows
+	if [ "$FAILS" = 0 ]; then
+		echo "RRTEST RESULT: PASS ($CHECKS checks before the $1)"
+	else
+		echo "RRTEST RESULT: FAIL ($FAILS of $CHECKS checks failed)"
+	fi
+	sync
+	case $1 in
+	sysrq | rbstuck) echo b >/proc/sysrq-trigger ;;
+	panic | panic0) echo c >/proc/sysrq-trigger ;;
+	reboot) reboot -f ;;
+	esac
+	sleep 10
+	echo "RRTEST FAIL $1: still running"
+	exec sleep 1000
+}
+SCEN=$(sed -n 's/.*rrtest=\([a-z0-9]*\).*/\1/p' /proc/cmdline)
+[ -n "$SCEN" ] && scenario "$SCEN"
 
 section "0. negative control: a command after address/data in one operation"
 sim_load trapdemo=1
@@ -224,7 +283,47 @@ sim_clean "boot area"
 rr_unload
 sim_unload
 
-section "7. reboot notifier (probe_only, chip left at level 6)"
+section "7. emergency restore through the controller registers (test build, probe_only)"
+sim_load
+rrt_load probe_only=1
+has "state: emergency ready" "$(cat $RR/state)" "emergency   ready (NFC CTL 00000301, R/B 0), tracked level 0"
+echo 1 >$RR/emergency_restore
+has "at level 0: nothing to restore" "$(dmesg | tail -n 2)" "debugfs: chip at level 0, nothing to restore"
+eq "at level 0: no register touched" "$(sim nfc_cmds)" 0
+echo 5 >$RR/force_level
+has "tracked level 5" "$(cat $RR/state)" "tracked level 5"
+echo 1 >$RR/emergency_restore
+eq "level 5 -> 0" "$(sim level)" 0
+has "last: from level 5, read back level 0" "$(last)" "debugfs: level 5, result 0,"
+has "read-back" "$(last)" "(level 0)"
+has "pr_emerg line" "$(dmesg | grep 'debugfs: chip was at level 5')" "level 0 written in"
+eq "25 commands: FFh, 8 frames, 8 read-backs" "$(sim nfc_cmds)" 25
+echo 6 >$RR/force_level
+echo 1 >$SIM/nfc_mid_page
+echo 1 >$SIM/nfc_stuck
+echo 1 >$RR/emergency_restore
+eq "stuck controller, DMA state left behind: level 0" "$(sim level)" 0
+has "stuck controller: reset" "$(last)" "flags nfc-busy nfc-reset,"
+eq "one controller reset" "$(sim nfc_resets)" 1
+echo 3 >$RR/force_level
+echo 300 >$SIM/nfc_rb_busy_polls
+echo 1 >$RR/emergency_restore
+eq "chip busy: level 0" "$(sim level)" 0
+has "chip busy: waited" "$(last)" "flags chip-busy,"
+echo 2 >$RR/force_level
+echo 1 >$SIM/nfc_rb_stuck
+if echo 1 2>/dev/null >$RR/emergency_restore; then bad "R/B stuck: restore should fail"; else ok "R/B stuck: restore fails"; fi
+has "R/B stuck: failed step" "$(last)" "at wait for R/B"
+eq "R/B stuck: chip still at level 2" "$(sim level)" 2
+echo 0 >$SIM/nfc_rb_stuck
+if echo 1 2>/dev/null >$RR/emergency_restore; then bad "failed attempt repeated"; else ok "a failed attempt is not repeated"; fi
+eq "regs through the driver: level 2" "$(sim level)" 2
+sim_clean "emergency (debugfs)"
+rr_unload
+eq "unload restores level 0 through the driver" "$(sim level)" 0
+sim_unload
+
+section "8. reboot notifier (probe_only, chip left at level 6)"
 sim_load
 rr_load probe_only=1
 echo 6 >$RR/force_level

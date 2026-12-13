@@ -4261,6 +4261,413 @@ O 45
 C 16
 C 36
 A cc
+O 26
+C 16
+C 36
+A bf
+O 24
+C 16
+C 36
+A aa
+O 22
+C 16
+C 36
+A ab
+O 20
+C 16
+C 36
+A cd
+O 1e
+C 16
+C 36
+A ad
+O 1c
+C 16
+C 36
+A ae
+O 1a
+C 16
+C 36
+A af
+O 18
+C 16
+C ff
+W
+C 36
+A cc
+O 30
+C 16
+C 36
+A bf
+O 33
+C 16
+C 36
+A aa
+O 36
+C 16
+C 36
+A ab
+O 39
+C 16
+C 36
+A cd
+O 3c
+C 16
+C 36
+A ad
+O 3f
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 45
+C 16
+C 37
+A cc
+I 1
+C 37
+A bf
+I 1
+C 37
+A aa
+I 1
+C 37
+A ab
+I 1
+C 37
+A cd
+I 1
+C 37
+A ad
+I 1
+C 37
+A ae
+I 1
+C 37
+A af
+I 1
+C 36
+A cc
+O 24
+C 16
+C 36
+A bf
+O 21
+C 16
+C 36
+A aa
+O 1e
+C 16
+C 36
+A ab
+O 1b
+C 16
+C 36
+A cd
+O 18
+C 16
+C 36
+A ad
+O 15
+C 16
+C 36
+A ae
+O 12
+C 16
+C 36
+A af
+O 0f
+C 16
+C ff
+W
+C 36
+A cc
+O 30
+C 16
+C 36
+A bf
+O 33
+C 16
+C 36
+A aa
+O 36
+C 16
+C 36
+A ab
+O 39
+C 16
+C 36
+A cd
+O 3c
+C 16
+C 36
+A ad
+O 3f
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 45
+C 16
+C 37
+A cc
+I 1
+C 37
+A bf
+I 1
+C 37
+A aa
+I 1
+C 37
+A ab
+I 1
+C 37
+A cd
+I 1
+C 37
+A ad
+I 1
+C 37
+A ae
+I 1
+C 37
+A af
+I 1
+C 36
+A cc
+O 2a
+C 16
+C 36
+A bf
+O 2a
+C 16
+C 36
+A aa
+O 2a
+C 16
+C 36
+A ab
+O 2a
+C 16
+C 36
+A cd
+O 2a
+C 16
+C 36
+A ad
+O 2a
+C 16
+C 36
+A ae
+O 2a
+C 16
+C 36
+A af
+O 2a
+C 16
+C ff
+W
+C 36
+A cc
+O 30
+C 16
+C 36
+A bf
+O 33
+C 16
+C 36
+A aa
+O 36
+C 16
+C 36
+A ab
+O 39
+C 16
+C 36
+A cd
+O 3c
+C 16
+C 36
+A ad
+O 3f
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 45
+C 16
+C 37
+A cc
+I 1
+C 37
+A bf
+I 1
+C 37
+A aa
+I 1
+C 37
+A ab
+I 1
+C 37
+A cd
+I 1
+C 37
+A ad
+I 1
+C 37
+A ae
+I 1
+C 37
+A af
+I 1
+C 36
+A cc
+O 2c
+C 16
+C 36
+A bf
+O 2d
+C 16
+C 36
+A aa
+O 2e
+C 16
+C 36
+A ab
+O 2f
+C 16
+C 36
+A cd
+O 30
+C 16
+C 36
+A ad
+O 31
+C 16
+C 36
+A ae
+O 32
+C 16
+C 36
+A af
+O 33
+C 16
+C ff
+W
+C ff
+W
+C 36
+A cc
+O 30
+C 16
+C 36
+A bf
+O 33
+C 16
+C 36
+A aa
+O 36
+C 16
+C 36
+A ab
+O 39
+C 16
+C 36
+A cd
+O 3c
+C 16
+C 36
+A ad
+O 3f
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 45
+C 16
+== simsunxi instance 15: defaults
+C ff
+W
+C 90
+A 00
+I 2
+C 90
+A 00
+I 8
+C 90
+A 40
+I 5
+C ff
+W
+C 36
+A ff
+O 40
+A cc
+O 4d
+C 16
+C 17
+C 04
+C 19
+C 00
+A 00
+A 00
+A 00
+A 02
+A 00
+C 30
+W
+I 2
+I 1024
+C ff
+W
+C 38
+W
+C 36
+A cc
+O 30
+C 16
+C 36
+A bf
+O 33
+C 16
+C 36
+A aa
+O 36
+C 16
+C 36
+A ab
+O 39
+C 16
+C 36
+A cd
+O 3c
+C 16
+C 36
+A ad
+O 3f
+C 16
+C 36
+A ae
+O 42
+C 16
+C 36
+A af
+O 45
+C 16
+C 36
+A cc
 O 24
 C 16
 C 36
@@ -4326,3 +4733,218 @@ C 36
 A af
 O 45
 C 16
+== scenario sysrq
+restart C ff
+restart W
+restart C 36
+restart A cc
+restart O 30
+restart C 16
+restart C 36
+restart A bf
+restart O 33
+restart C 16
+restart C 36
+restart A aa
+restart O 36
+restart C 16
+restart C 36
+restart A ab
+restart O 39
+restart C 16
+restart C 36
+restart A cd
+restart O 3c
+restart C 16
+restart C 36
+restart A ad
+restart O 3f
+restart C 16
+restart C 36
+restart A ae
+restart O 42
+restart C 16
+restart C 36
+restart A af
+restart O 45
+restart C 16
+restart C 37
+restart A cc
+restart I 1
+restart C 37
+restart A bf
+restart I 1
+restart C 37
+restart A aa
+restart I 1
+restart C 37
+restart A ab
+restart I 1
+restart C 37
+restart A cd
+restart I 1
+restart C 37
+restart A ad
+restart I 1
+restart C 37
+restart A ae
+restart I 1
+restart C 37
+restart A af
+restart I 1
+== scenario panic
+panic C ff
+panic W
+panic C 36
+panic A cc
+panic O 30
+panic C 16
+panic C 36
+panic A bf
+panic O 33
+panic C 16
+panic C 36
+panic A aa
+panic O 36
+panic C 16
+panic C 36
+panic A ab
+panic O 39
+panic C 16
+panic C 36
+panic A cd
+panic O 3c
+panic C 16
+panic C 36
+panic A ad
+panic O 3f
+panic C 16
+panic C 36
+panic A ae
+panic O 42
+panic C 16
+panic C 36
+panic A af
+panic O 45
+panic C 16
+panic C 37
+panic A cc
+panic I 1
+panic C 37
+panic A bf
+panic I 1
+panic C 37
+panic A aa
+panic I 1
+panic C 37
+panic A ab
+panic I 1
+panic C 37
+panic A cd
+panic I 1
+panic C 37
+panic A ad
+panic I 1
+panic C 37
+panic A ae
+panic I 1
+panic C 37
+panic A af
+panic I 1
+== scenario panic0
+panic C ff
+panic W
+panic C 36
+panic A cc
+panic O 30
+panic C 16
+panic C 36
+panic A bf
+panic O 33
+panic C 16
+panic C 36
+panic A aa
+panic O 36
+panic C 16
+panic C 36
+panic A ab
+panic O 39
+panic C 16
+panic C 36
+panic A cd
+panic O 3c
+panic C 16
+panic C 36
+panic A ad
+panic O 3f
+panic C 16
+panic C 36
+panic A ae
+panic O 42
+panic C 16
+panic C 36
+panic A af
+panic O 45
+panic C 16
+panic C 37
+panic A cc
+panic I 1
+panic C 37
+panic A bf
+panic I 1
+panic C 37
+panic A aa
+panic I 1
+panic C 37
+panic A ab
+panic I 1
+panic C 37
+panic A cd
+panic I 1
+panic C 37
+panic A ad
+panic I 1
+panic C 37
+panic A ae
+panic I 1
+panic C 37
+panic A af
+panic I 1
+== scenario rbstuck
+restart C ff
+restart W
+== scenario reboot
+reboot C ff
+reboot W
+reboot C 36
+reboot A cc
+reboot O 30
+reboot C 16
+reboot C 36
+reboot A bf
+reboot O 33
+reboot C 16
+reboot C 36
+reboot A aa
+reboot O 36
+reboot C 16
+reboot C 36
+reboot A ab
+reboot O 39
+reboot C 16
+reboot C 36
+reboot A cd
+reboot O 3c
+reboot C 16
+reboot C 36
+reboot A ad
+reboot O 3f
+reboot C 16
+reboot C 36
+reboot A ae
+reboot O 42
+reboot C 16
+reboot C 36
+reboot A af
+reboot O 45
+reboot C 16

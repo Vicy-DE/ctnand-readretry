@@ -16,25 +16,41 @@
  *  - ECC reads succeed or fail depending on the read-retry level held in the
  *    model's registers and a per-page mask of good levels.
  *
+ *  - A model of the controller's registers (CTL, ST, CMD, RAM0, ...) in
+ *    front of the same chip model, handed to the QEMU test build of
+ *    ctnand_rr as platform data (simsunxi_nfc.h): the module's emergency
+ *    restore (SPEC §5.3) drives it like the real controller, from the
+ *    kernel's restart and panic paths. Faults: a DMA page operation left
+ *    behind, a stuck controller, a busy chip, R/B stuck low. Every register
+ *    use that sunxi_nand would not make around a command is counted.
+ *
  * debugfs /sys/kernel/debug/simsunxi/: level, violations, last_violation,
- * program_erase, otp_reads, otp_exits, commits, cycles, reads, and trace
- * (every bus cycle since load, one per line, see hm_cycle_str()).
+ * program_erase, otp_reads, otp_exits, commits, cycles, reads, trace
+ * (every bus cycle since load, one per line, see hm_cycle_str()), the
+ * nfc_* fault switches and counters, and hold_chip_lock (a thread takes
+ * chip->lock and keeps it). The chip state and the cycles sent since the
+ * last read of trace are printed at reboot, restart and panic.
  */
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
 #include <linux/debugfs.h>
+#include <linux/delay.h>
+#include <linux/kthread.h>
 #include <linux/module.h>
 #include <linux/mtd/mtd.h>
 #include <linux/mtd/partitions.h>
 #include <linux/mtd/rawnand.h>
+#include <linux/panic_notifier.h>
 #include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/seq_file.h>
 #include <linux/slab.h>
 #include <linux/sizes.h>
 
+#include "ctrr_pio.h"
 #include "hynix_rr.h"
 #include "hynix_model.h"
+#include "simsunxi_nfc.h"
 #include "sunxi_nfc_model.h"
 
 /* NFC_REG_CMD bits, from sunxi_nand.c (same values as SNFC_*) */
@@ -80,6 +96,30 @@ MODULE_PARM_DESC(trapdemo, "at load, send [ADDR CCh, DOUT 4Dh, CMD 16h] as ONE o
 #define PAGE_BOOT_LAST	1023
 #define PAGE_AFTER_BOOT	1024
 
+/* what sunxi_nfc_select_chip() leaves in the registers for CE0, R/B 0 */
+#define SIM_NFC_CTL	(CTRR_NFC_EN | CTRR_NFC_CE_SEL(0) | CTRR_NFC_RB_SEL(0) | \
+			 (3u << 8))	/* page shift 13 */
+#define SIM_TIMING_CTL	0x100
+#define SIM_TIMING_CFG	0x7f5
+
+/* register model of the controller, for the polled path only */
+struct sim_nfc {
+	u32 ctl, st, inten, timing_ctl, timing_cfg, addr_low, addr_high;
+	u32 cnt, ecc_ctl;
+	u8 ram0;
+	u32 reset_polls;	/* CTL reads until a reset ends */
+	bool cmd_hangs;		/* the running command never completes */
+	/* faults, set through debugfs */
+	bool mid_page;		/* a DMA page operation left behind (applied once) */
+	bool stuck;		/* busy until a controller reset */
+	u32 busy_polls;		/* busy for this many ST reads */
+	u32 rb_busy_polls;	/* R/B low for this many ST reads */
+	bool rb_stuck;		/* R/B low for ever */
+	/* counters */
+	u32 cmds, resets, violations;
+	char last_violation[96];
+};
+
 struct sim {
 	struct nand_controller ctrl;
 	struct nand_chip chip;
@@ -90,6 +130,8 @@ struct sim {
 	u8 sram[NFC_SRAM_SIZE];		/* the controller's RAM0; exec_op is serialised */
 	unsigned int corrupt_transfers;	/* otp=transient */
 	unsigned int trace_mark;	/* cycles already read through debugfs */
+	struct sim_nfc nfc;
+	struct task_struct *holder;	/* hold_chip_lock */
 	struct dentry *dbg;
 };
 
@@ -245,9 +287,219 @@ static const struct nand_op_parser sunxi_nfc_norb_op_parser = NAND_OP_PARSER(
 static int sim_exec_op(struct nand_chip *nand, const struct nand_operation *op,
 		       bool check_only)
 {
+	struct sim *s = container_of(nand, struct sim, chip);
+
+	if (!check_only) {	/* sunxi_nfc_select_chip() */
+		s->nfc.ctl = SIM_NFC_CTL;
+		s->nfc.timing_ctl = SIM_TIMING_CTL;
+		s->nfc.timing_cfg = SIM_TIMING_CFG;
+	}
 	return nand_op_parser_exec_op(nand, norb ? &sunxi_nfc_norb_op_parser :
 				      &sunxi_nfc_op_parser, op, check_only);
 }
+
+/* --- register model for ctnand_rr's polled path (simsunxi_nfc.h) -------- */
+
+#define SIM_NFC_BUSY	(CTRR_NFC_CMD_FIFO_STATUS | CTRR_NFC_STA)
+
+static void nfc_violation(struct sim_nfc *n, const char *what)
+{
+	n->violations++;
+	strscpy(n->last_violation, what, sizeof(n->last_violation));
+}
+
+static struct sim_nfc *nfc_get(void)
+{
+	struct sim_nfc *n;
+
+	if (!the_sim)
+		return NULL;
+	n = &the_sim->nfc;
+	if (n->mid_page) {	/* what a stopped DMA page read leaves */
+		n->mid_page = false;
+		n->ctl |= CTRR_NFC_RAM_METHOD;
+		n->ecc_ctl |= CTRR_NFC_ECC_EN | CTRR_NFC_RANDOM_EN | (8u << 12);
+		n->inten = CTRR_NFC_CMD_INT_FLAG;
+		n->st |= CTRR_NFC_CMD_INT_FLAG;
+	}
+	return n;
+}
+
+static void nfc_reset_done(struct sim_nfc *n)
+{
+	n->resets++;
+	n->ctl = 0;
+	n->timing_ctl = 0;
+	n->timing_cfg = 0;
+	n->ecc_ctl = 0;
+	n->inten = 0;
+	n->st = 0;
+	n->stuck = false;
+	n->busy_polls = 0;
+	n->cmd_hangs = false;
+}
+
+static u32 nfc_rd32(void *ctx, unsigned int off)
+{
+	struct sim_nfc *n = nfc_get();
+	u32 v;
+
+	if (!n)
+		return 0;
+	switch (off) {
+	case CTRR_NFC_CTL:
+		if (n->reset_polls) {
+			if (!--n->reset_polls)
+				nfc_reset_done(n);
+			return CTRR_NFC_RESET;
+		}
+		return n->ctl;
+	case CTRR_NFC_ST:
+		v = n->st;
+		if (n->stuck || n->reset_polls) {
+			v |= SIM_NFC_BUSY;
+		} else if (n->busy_polls) {
+			n->busy_polls--;
+			v |= SIM_NFC_BUSY;
+		} else if (n->cmd_hangs) {
+			v |= CTRR_NFC_STA;
+		}
+		if (n->rb_busy_polls)
+			n->rb_busy_polls--;
+		else if (!n->rb_stuck)
+			v |= CTRR_NFC_RB_STATE(0);
+		return v;
+	case CTRR_NFC_INT:
+		return n->inten;
+	case CTRR_NFC_TIMING_CTL:
+		return n->timing_ctl;
+	case CTRR_NFC_TIMING_CFG:
+		return n->timing_cfg;
+	case CTRR_NFC_ECC_CTL:
+		return n->ecc_ctl;
+	default:
+		nfc_violation(n, "read of an unexpected register");
+		return 0;
+	}
+}
+
+static void nfc_cmd(struct sim *s, struct sim_nfc *n, u32 cmd)
+{
+	u32 addrs[2] = { n->addr_low, n->addr_high };
+	u8 in = 0;
+
+	if (n->stuck || n->reset_polls || n->busy_polls || n->cmd_hangs)
+		nfc_violation(n, "command while the controller is busy");
+	if (n->ctl != SIM_NFC_CTL)
+		nfc_violation(n, "command without the chip selected, or in DMA mode");
+	if (n->ecc_ctl & (CTRR_NFC_ECC_EN | CTRR_NFC_RANDOM_EN))
+		nfc_violation(n, "command with ECC or randomizer on");
+	if (n->timing_ctl != SIM_TIMING_CTL || n->timing_cfg != SIM_TIMING_CFG)
+		nfc_violation(n, "command with other timings than the driver's");
+	if (n->inten)
+		nfc_violation(n, "command with interrupts on");
+	if ((cmd & CTRR_NFC_DATA_TRANS) && n->cnt != 1)
+		nfc_violation(n, "transfer of more than one byte");
+	n->cmds++;
+	snfc_run(s->model, cmd, 0, addrs, (cmd & CTRR_NFC_DATA_TRANS) ? 1 : 0,
+		 &n->ram0, &in);
+	if ((cmd & CTRR_NFC_DATA_TRANS) && !(cmd & CTRR_NFC_ACCESS_DIR))
+		n->ram0 = in;
+	if ((cmd & CTRR_NFC_WAIT_FLAG) && (n->rb_stuck || n->rb_busy_polls))
+		n->cmd_hangs = true;	/* the controller waits for R/B */
+	else
+		n->st |= CTRR_NFC_CMD_INT_FLAG;
+}
+
+static void nfc_wr32(void *ctx, unsigned int off, u32 val)
+{
+	struct sim_nfc *n = nfc_get();
+
+	if (!n)
+		return;
+	if (n->reset_polls && off != CTRR_NFC_ST)
+		nfc_violation(n, "register written during a controller reset");
+	switch (off) {
+	case CTRR_NFC_CTL:
+		if (val & CTRR_NFC_RESET) {
+			n->reset_polls = 2;
+			n->ctl = 0;
+		} else {
+			n->ctl = val;
+		}
+		break;
+	case CTRR_NFC_ST:
+		n->st &= ~(val & CTRR_NFC_INT_MASK);
+		break;
+	case CTRR_NFC_INT:
+		n->inten = val;
+		break;
+	case CTRR_NFC_TIMING_CTL:
+		n->timing_ctl = val;
+		break;
+	case CTRR_NFC_TIMING_CFG:
+		n->timing_cfg = val;
+		break;
+	case CTRR_NFC_ADDR_LOW:
+		n->addr_low = val;
+		break;
+	case CTRR_NFC_ADDR_HIGH:
+		n->addr_high = val;
+		break;
+	case CTRR_NFC_CNT:
+		n->cnt = val;
+		break;
+	case CTRR_NFC_ECC_CTL:
+		n->ecc_ctl = val;
+		break;
+	case CTRR_NFC_CMD:
+		nfc_cmd(the_sim, n, val);
+		break;
+	default:
+		nfc_violation(n, "write to an unexpected register");
+	}
+}
+
+static u8 nfc_rd8(void *ctx, unsigned int off)
+{
+	struct sim_nfc *n = nfc_get();
+
+	if (!n)
+		return 0;
+	if (off != CTRR_NFC_RAM0)
+		nfc_violation(n, "byte read outside RAM0");
+	return n->ram0;
+}
+
+static void nfc_wr8(void *ctx, unsigned int off, u8 val)
+{
+	struct sim_nfc *n = nfc_get();
+
+	if (!n)
+		return;
+	if (off != CTRR_NFC_RAM0)
+		nfc_violation(n, "byte write outside RAM0");
+	n->ram0 = val;
+}
+
+static void nfc_delay_us(void *ctx, unsigned int us)
+{
+	udelay(us);
+}
+
+static const struct ctrr_pio_ops sim_nfc_ops = {
+	.rd32 = nfc_rd32,
+	.wr32 = nfc_wr32,
+	.rd8 = nfc_rd8,
+	.wr8 = nfc_wr8,
+	.delay_us = nfc_delay_us,
+};
+
+static const struct simsunxi_nfc sim_nfc_pdata = {
+	.ops = &sim_nfc_ops,
+	.cs = 0,
+	.rb = 0,
+};
 
 /* --- ECC engine ---------------------------------------------------------- */
 
@@ -416,23 +668,34 @@ static int trace_show(struct seq_file *m, void *v)
 }
 DEFINE_SHOW_ATTRIBUTE(trace);
 
-/* --- reboot: report the chip state after ctnand_rr's notifier ran ------- */
+/* --- reboot, restart, panic: report the chip state after ctnand_rr ------ */
 
-static int sim_reboot(struct notifier_block *nb, unsigned long a, void *d)
+static void sim_report(const char *when)
 {
 	const struct hm_chip *c;
+	const struct sim_nfc *n;
 	char line[HM_CYCLE_STR_MAX];
 	unsigned int i;
 
 	if (!the_sim)
-		return NOTIFY_DONE;
+		return;
 	c = the_sim->model;
+	n = &the_sim->nfc;
 	for (i = the_sim->trace_mark; i < c->ncycles && i < HM_LOG_MAX; i++) {
 		hm_cycle_str(&c->log[i], line, sizeof(line));
-		pr_info("at reboot: cycle %s\n", line);
+		pr_info("at %s: cycle %s\n", when, line);
 	}
-	pr_info("at reboot: level %d, violations %u, program/erase %u\n",
+	the_sim->trace_mark = c->ncycles;
+	pr_info("at %s: level %d, violations %u, program/erase %u\n", when,
 		hm_level(c, &the_sim->table), c->violations, c->program_erase);
+	pr_info("at %s: controller commands %u, resets %u, violations %u%s%s\n",
+		when, n->cmds, n->resets, n->violations,
+		n->violations ? ": " : "", n->last_violation);
+}
+
+static int sim_reboot(struct notifier_block *nb, unsigned long a, void *d)
+{
+	sim_report("reboot");
 	return NOTIFY_DONE;
 }
 
@@ -440,6 +703,72 @@ static struct notifier_block sim_reboot_nb = {
 	.notifier_call = sim_reboot,
 	.priority = 0,		/* after ctnand_rr (priority 1) */
 };
+
+static int sim_restart(struct notifier_block *nb, unsigned long a, void *d)
+{
+	sim_report("restart");
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block sim_restart_nb = {
+	.notifier_call = sim_restart,
+	.priority = 254,	/* after ctnand_rr (255), before the reset (PSCI 129) */
+};
+
+static int sim_panic(struct notifier_block *nb, unsigned long a, void *d)
+{
+	sim_report("panic");
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block sim_panic_nb = {
+	.notifier_call = sim_panic,
+	.priority = 254,	/* after ctnand_rr (255) */
+};
+
+/* hold_chip_lock: a thread takes chip->lock and keeps it, as a CPU stopped
+ * in the middle of a retry sequence would */
+static int sim_holder_fn(void *data)
+{
+	struct sim *s = data;
+
+	mutex_lock(&s->chip.lock);
+	pr_info("holding chip->lock\n");
+	while (!kthread_should_stop())
+		msleep(50);
+	mutex_unlock(&s->chip.lock);
+	return 0;
+}
+
+static ssize_t hold_chip_lock_write(struct file *f, const char __user *ubuf,
+				    size_t len, loff_t *ppos)
+{
+	struct sim *s = the_sim;
+
+	if (!s || s->holder)
+		return -EBUSY;
+	s->holder = kthread_run(sim_holder_fn, s, "simsunxi-hold");
+	if (IS_ERR(s->holder)) {
+		s->holder = NULL;
+		return -ENOMEM;
+	}
+	msleep(100);	/* until it holds the lock */
+	return len;
+}
+
+static const struct file_operations hold_chip_lock_fops = {
+	.owner = THIS_MODULE,
+	.open = simple_open,
+	.write = hold_chip_lock_write,
+	.llseek = noop_llseek,
+};
+
+static int nfc_last_violation_show(struct seq_file *m, void *v)
+{
+	seq_printf(m, "%s\n", the_sim->nfc.last_violation);
+	return 0;
+}
+DEFINE_SHOW_ATTRIBUTE(nfc_last_violation);
 
 /* --- platform driver ----------------------------------------------------- */
 
@@ -567,6 +896,18 @@ static int sim_probe(struct platform_device *pdev)
 	debugfs_create_u32("commits", 0444, s->dbg, &s->model->commits);
 	debugfs_create_u32("cycles", 0444, s->dbg, &s->model->ncycles);
 	debugfs_create_u32("reads", 0444, s->dbg, &s->reads);
+	debugfs_create_bool("nfc_mid_page", 0644, s->dbg, &s->nfc.mid_page);
+	debugfs_create_bool("nfc_stuck", 0644, s->dbg, &s->nfc.stuck);
+	debugfs_create_u32("nfc_busy_polls", 0644, s->dbg, &s->nfc.busy_polls);
+	debugfs_create_u32("nfc_rb_busy_polls", 0644, s->dbg, &s->nfc.rb_busy_polls);
+	debugfs_create_bool("nfc_rb_stuck", 0644, s->dbg, &s->nfc.rb_stuck);
+	debugfs_create_u32("nfc_cmds", 0444, s->dbg, &s->nfc.cmds);
+	debugfs_create_u32("nfc_resets", 0444, s->dbg, &s->nfc.resets);
+	debugfs_create_u32("nfc_violations", 0444, s->dbg, &s->nfc.violations);
+	debugfs_create_file("nfc_last_violation", 0444, s->dbg, NULL,
+			    &nfc_last_violation_fops);
+	debugfs_create_file("hold_chip_lock", 0200, s->dbg, NULL,
+			    &hold_chip_lock_fops);
 	pr_info("ready: otp=%s norb=%d wrongid=%d noscramble=%d\n", otp, norb,
 		wrongid, noscramble);
 	return 0;
@@ -577,6 +918,8 @@ static void sim_remove(struct platform_device *pdev)
 	struct sim *s = platform_get_drvdata(pdev);
 
 	debugfs_remove_recursive(s->dbg);
+	if (s->holder)
+		kthread_stop(s->holder);
 	WARN_ON(mtd_device_unregister(nand_to_mtd(&s->chip)));
 	nand_cleanup(&s->chip);
 	the_sim = NULL;
@@ -597,17 +940,24 @@ static int __init sim_init(void)
 	ret = platform_driver_register(&sim_driver);
 	if (ret)
 		return ret;
-	sim_pdev = platform_device_register_simple("sunxi_nand", -1, NULL, 0);
+	/* the platform data is only read by ctnand_rr's QEMU test build */
+	sim_pdev = platform_device_register_data(NULL, "sunxi_nand", -1,
+						 &sim_nfc_pdata,
+						 sizeof(sim_nfc_pdata));
 	if (IS_ERR(sim_pdev)) {
 		platform_driver_unregister(&sim_driver);
 		return PTR_ERR(sim_pdev);
 	}
 	register_reboot_notifier(&sim_reboot_nb);
+	register_restart_handler(&sim_restart_nb);
+	atomic_notifier_chain_register(&panic_notifier_list, &sim_panic_nb);
 	return 0;
 }
 
 static void __exit sim_exit(void)
 {
+	atomic_notifier_chain_unregister(&panic_notifier_list, &sim_panic_nb);
+	unregister_restart_handler(&sim_restart_nb);
 	unregister_reboot_notifier(&sim_reboot_nb);
 	platform_device_unregister(sim_pdev);
 	platform_driver_unregister(&sim_driver);
