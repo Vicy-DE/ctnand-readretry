@@ -91,9 +91,10 @@ config SPL_NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
 	  the OTP table at NAND init, as U-Boot does, writes the default
 	  level (level 0) before it reads U-Boot, and reads a page that
 	  ECC cannot correct again at the seven other levels, restoring
-	  level 0 after that. For another chip, or a table that fails its
-	  checks, nothing more is sent and the SPL reads as without this
-	  option. About 1 KiB of SPL code.
+	  level 0 after that. For another chip nothing more is sent and the
+	  SPL reads as without this option; with a table that fails its
+	  checks no level is written (the OTP access leaves CCh = 4Dh, as in
+	  U-Boot proper). About 1 KiB of SPL code.
 """)
 
 edit(f"{RAW}/Makefile",
@@ -184,8 +185,10 @@ level 0 is restored (RESET, then level 0), so worn pages of a U-Boot copy
 can still be read. If none decodes, the page is loaded once more at level
 0 and the existing handling (seed period check) runs as before.
 
-For another chip, or a table that fails its checks, nothing more is sent
-and the SPL reads as before. The commands are FFh, 90h, 36h, 16h, 17h,
+For another chip nothing is sent after READ ID, and the SPL reads as
+before. With a table that fails its checks no level is written; the OTP
+access leaves CCh = 4Dh and FFh = 40h, as P6 does at every boot. The
+commands are FFh, 90h, 36h, 16h, 17h,
 04h, 19h, 00h, 30h and 38h; no program or erase command. The table
 buffer lives in the SPL's BSS (DRAM). About 1 KiB of SPL code.
 MSG

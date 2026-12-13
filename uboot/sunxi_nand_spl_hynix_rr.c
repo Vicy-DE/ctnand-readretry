@@ -19,10 +19,11 @@
  *   correct: the page again at levels 1..7 until one decodes, then level 0
  *   restored (SPEC §5.1, §5.2: FFh, then level 0).
  *
- * Another chip, or no valid table: nothing is sent after READ ID or after
- * the OTP reads, and the SPL reads as it did without this file. The
- * sequences are those of SPEC §3 and §5, as NFC command words (SPEC §9.3,
- * §9.4); no program or erase command can be sent.
+ * Another chip: nothing is sent after READ ID, and the SPL reads as it did
+ * without this file. No valid table: nothing is written after the OTP
+ * reads, whose entry leaves CCh = 4Dh and FFh = 40h, as P6's does
+ * (SPEC §8). The sequences are those of SPEC §3 and §5, as NFC command
+ * words (SPEC §9.3, §9.4); no program or erase command can be sent.
  *
  * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
  */

@@ -1,6 +1,6 @@
-From 7c02a119a41e53628a5b9f0dd22c6af85a9aa9ac Mon Sep 17 00:00:00 2001
+From c477b0ff6e118a87fe348cc938a6e3c009ecfb93 Mon Sep 17 00:00:00 2001
 From: Vicy-DE <maier_victor@web.de>
-Date: Sun, 13 Dec 2026 07:35:31 +0100
+Date: Sun, 13 Dec 2026 07:55:18 +0100
 Subject: [PATCH] mtd: rawnand: sunxi_spl: default read level for the
  H27UCG8T2ATR-BC
 
@@ -22,23 +22,25 @@ level 0 is restored (RESET, then level 0), so worn pages of a U-Boot copy
 can still be read. If none decodes, the page is loaded once more at level
 0 and the existing handling (seed period check) runs as before.
 
-For another chip, or a table that fails its checks, nothing more is sent
-and the SPL reads as before. The commands are FFh, 90h, 36h, 16h, 17h,
+For another chip nothing is sent after READ ID, and the SPL reads as
+before. With a table that fails its checks no level is written; the OTP
+access leaves CCh = 4Dh and FFh = 40h, as P6 does at every boot. The
+commands are FFh, 90h, 36h, 16h, 17h,
 04h, 19h, 00h, 30h and 38h; no program or erase command. The table
 buffer lives in the SPL's BSS (DRAM). About 1 KiB of SPL code.
 ---
- drivers/mtd/nand/raw/Kconfig                  |  22 +-
+ drivers/mtd/nand/raw/Kconfig                  |  23 +-
  drivers/mtd/nand/raw/Makefile                 |   1 +
  drivers/mtd/nand/raw/sunxi_nand_spl.c         |  21 ++
- .../mtd/nand/raw/sunxi_nand_spl_hynix_rr.c    | 217 ++++++++++++++++++
- 4 files changed, 259 insertions(+), 2 deletions(-)
+ .../mtd/nand/raw/sunxi_nand_spl_hynix_rr.c    | 218 ++++++++++++++++++
+ 4 files changed, 261 insertions(+), 2 deletions(-)
  create mode 100644 drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c
 
 diff --git a/drivers/mtd/nand/raw/Kconfig b/drivers/mtd/nand/raw/Kconfig
-index 74d4fd5..9cd3fa3 100644
+index 74d4fd5..67ae499 100644
 --- a/drivers/mtd/nand/raw/Kconfig
 +++ b/drivers/mtd/nand/raw/Kconfig
-@@ -416,8 +416,26 @@ config NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
+@@ -416,8 +416,27 @@ config NAND_HYNIX_H27UCG8T2ATR_READ_RETRY
  	  The default thresholds are written back before the kernel starts.
  	  The OTP access sends FFh 36h 16h 17h 04h 19h 00h 30h 38h, no
  	  program or erase command. Other chips are not affected.
@@ -61,9 +63,10 @@ index 74d4fd5..9cd3fa3 100644
 +	  the OTP table at NAND init, as U-Boot does, writes the default
 +	  level (level 0) before it reads U-Boot, and reads a page that
 +	  ECC cannot correct again at the seven other levels, restoring
-+	  level 0 after that. For another chip, or a table that fails its
-+	  checks, nothing more is sent and the SPL reads as without this
-+	  option. About 1 KiB of SPL code.
++	  level 0 after that. For another chip nothing more is sent and the
++	  SPL reads as without this option; with a table that fails its
++	  checks no level is written (the OTP access leaves CCh = 4Dh, as in
++	  U-Boot proper). About 1 KiB of SPL code.
  
  config NAND_ARASAN
  	bool "Configure Arasan Nand"
@@ -131,10 +134,10 @@ index 6de0b0a..675d70b 100644
 +#endif
 diff --git a/drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c b/drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c
 new file mode 100644
-index 0000000..68f4cbb
+index 0000000..4658c6c
 --- /dev/null
 +++ b/drivers/mtd/nand/raw/sunxi_nand_spl_hynix_rr.c
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,218 @@
 +// SPDX-License-Identifier: GPL-2.0+
 +/*
 + * Read-retry for the SK Hynix H27UCG8T2ATR-BC in the sunxi NAND SPL (U-Boot
@@ -156,10 +159,11 @@ index 0000000..68f4cbb
 + *   correct: the page again at levels 1..7 until one decodes, then level 0
 + *   restored (SPEC §5.1, §5.2: FFh, then level 0).
 + *
-+ * Another chip, or no valid table: nothing is sent after READ ID or after
-+ * the OTP reads, and the SPL reads as it did without this file. The
-+ * sequences are those of SPEC §3 and §5, as NFC command words (SPEC §9.3,
-+ * §9.4); no program or erase command can be sent.
++ * Another chip: nothing is sent after READ ID, and the SPL reads as it did
++ * without this file. No valid table: nothing is written after the OTP
++ * reads, whose entry leaves CCh = 4Dh and FFh = 40h, as P6's does
++ * (SPEC §8). The sequences are those of SPEC §3 and §5, as NFC command
++ * words (SPEC §9.3, §9.4); no program or erase command can be sent.
 + *
 + * Copyright (C) 2026 Vicy-DE <maier_victor@web.de>
 + */

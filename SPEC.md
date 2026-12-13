@@ -415,8 +415,12 @@ reads independent of the level the chip was left at.
    uses level 0.
 4. Console: `SPL: NAND read-retry level 0`; or, with no valid table after 5
    attempts or a bus error in the level write or the read,
-   `SPL: NAND read-retry off (<errno>)`. Then nothing more is sent and the
-   SPL reads as without P17. Another chip: no message.
+   `SPL: NAND read-retry off (<errno>)`. Then nothing more is sent. No
+   level is written after an invalid table: the registers stay as the OTP
+   entry left them, `CCh = 4Dh` and `FFh = 40h` (§8), exactly as P6 leaves
+   them in U-Boot proper; whether that changes the reads is not known
+   (§11). Another chip: nothing after READ ID, no message, the SPL reads as
+   without P17.
 5. **A page that ECC cannot correct** while U-Boot is read
    (`nand_read_buffer()`; not the probes of the configuration detection):
    for levels 1..7, the level (§5) and a new array read of the page, until
@@ -629,6 +633,9 @@ chip generation and is not used.
 - Real ECC behaviour: which levels recover which pages, and the time cost.
 - That the SPL (§5.5) boots at every level at which the boot ROM still loads
   it (ctnand U-Boot BENCH-TEST.md, T19).
+- What `CCh = 4Dh`, which the OTP entry leaves when no level 0 follows (an
+  invalid table, §8), does to normal reads. Never seen so far: every OTP
+  read on the bench validated.
 
 ## 12. How the code is held to this specification
 
